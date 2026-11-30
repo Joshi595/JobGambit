@@ -212,6 +212,21 @@ select.pill { width:auto; min-height:26px; padding:1px 24px 1px 10px; }
 .fit .track { stroke:var(--line); }
 .fit .val { stroke:var(--c); stroke-linecap:round; }
 .fit.strong { --c:var(--ok); } .fit.good { --c:var(--accent); } .fit.possible { --c:var(--warn); } .fit.long { --c:var(--ink-3); }
+button.fit { border:0; padding:0; background:none; cursor:pointer; font-family:inherit; border-radius:50%; }
+/* what a score is made of: four bars under the posting (a click on its ring) */
+.score-parts { display:grid; grid-template-columns:max-content minmax(60px, 160px) max-content; gap:2px var(--s2); align-items:center;
+               margin-top:var(--s2); font-size:var(--fs-1); }
+.score-parts .part { display:contents; }
+.score-parts .bar { display:block; height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
+.score-parts .bar span { display:block; height:100%; background:var(--accent); }
+.score-parts p { grid-column:1 / -1; margin:2px 0 0; }
+
+/* ---- coverage page: plain tables, a headline per card, amber / red marks ---- */
+.coverage .table-wrap { overflow-x:auto; }
+.coverage table { width:100%; border-collapse:collapse; font-size:var(--fs-1); }
+.coverage th, .coverage td { text-align:left; padding:4px var(--s2); border-bottom:1px solid var(--line); }
+.coverage .headline { font-weight:600; margin:var(--s2) 0; }
+.coverage .warn { color:var(--warn); } .coverage .bad, .coverage tr.bad td { color:var(--danger); }
 
 /* ---- board: toolbar and job rows ---- */
 .toolbar { display:flex; flex-wrap:wrap; gap:var(--s2); align-items:center; margin:var(--s3) 0; }
@@ -226,6 +241,7 @@ ul.jobs > .item, ul.apps > .item { content-visibility:auto; contain-intrinsic-si
 .job-title { display:inline-flex; align-items:center; gap:6px; font-weight:500; color:var(--ink); text-decoration:none; }
 .job-title:hover { color:var(--accent); text-decoration:underline; }
 .job-title .i { color:var(--ink-3); }
+.linklike { background:none; border:0; padding:0; font:inherit; text-align:left; cursor:pointer; }
 .job-meta { font-size:var(--fs-2); color:var(--ink-2); }
 .need a.job-meta { display:block; width:fit-content; font-weight:600; color:var(--accent, inherit); }
 .job-note { width:100%; margin-top:var(--s1); font-size:var(--fs-2); }

@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from jobgambit.core import ai, apply, posting, render, sources
+from jobgambit.core import ai, apply, boards, net, posting, render, sources, store
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db, home
 
@@ -32,12 +32,12 @@ async def guard(fn, *args, **kw):
 async def intake(request: Request):
     body = await request.json()
     url, text = (body.get("url") or "").strip(), (body.get("text") or "").strip()
-    if url and not sources.web(url):
+    if url and not net.web(url):
         raise HTTPException(422, "That isn't a web link. Copy the link that starts with https:// from your browser.")
     job = {"url": url, "source": "pasted"}
     if url and not text:
         try:
-            job.update(posting.read_url(url), source="link")
+            job.update(await guard(posting.read_url, url), source="link")  # up to 20 s: the rest of the app answers meanwhile
         except Exception as e:  # network, 403, timeouts: the person can still paste the text
             raise HTTPException(422, f"Couldn't open that page ({e.__class__.__name__}). Copy the posting text and paste it instead.")
     if text:
@@ -47,10 +47,18 @@ async def intake(request: Request):
                                  "Copy the whole posting text and paste it instead.")
     with db() as con:
         known = bool(url) and con.execute("select 1 from jobs where url=?", (url,)).fetchone()
+        twin = None
+        if url and not known and job.get("title"):  # the same job under another link: the search saw it and filed it
+            same = sources.slug(sources.clean_title(job["title"]), 60)
+            twin = next((dict(r) for r in con.execute("select title, company, location, status, why, first_seen from jobs")
+                         if sources.slug(sources.clean_title(r["title"]), 60) == same and store.same_company(job, dict(r))), None)
     key = posting.save(job)
-    if url and not known:  # the search never found it: counted in the search summary (recall)
+    if url and not known:  # the search never found it: counted in the search summary (recall), with what it had seen
+        tag = re.match(r"\[\w+\]", (twin or {}).get("why") or "")
+        why = f"seen {twin['first_seen']} as {twin['status']}" + (f" {tag[0]}" if tag else "") if twin else "never seen"
         with db() as con:
-            con.execute("update jobs set data=json_set(coalesce(data, '{}'), '$.missed', ?) where key=?", (date.today().isoformat(), key))
+            con.execute("update jobs set data=json_set(coalesce(data, '{}'), '$.missed', ?, '$.missed_why', ?) where key=?",
+                        (date.today().isoformat(), why, key))
     return {"key": key}
 
 
@@ -67,11 +75,20 @@ KEPT = {"new", "shortlisted"}  # statuses a re-score never undoes
 JOB_STATUSES = {"new", "shortlisted", "skipped", "applying", "paused", "applied", "expired", "filtered"}  # what the Board sets
 
 
+SKIP_REASONS = {"senior", "language", "field", "place", "company", "other"}  # why a skip (optional, one click)
+
+
 @router.put("/jobs/{key}/status")
 async def job_status(key: str, request: Request):
-    status = (await request.json())["status"]
-    if status not in JOB_STATUSES:
-        raise HTTPException(422, "unknown status")
+    body = await request.json()
+    status, why = body["status"], body.get("reason")
+    if status not in JOB_STATUSES or why and (status != "skipped" or why not in SKIP_REASONS):
+        raise HTTPException(422, "unknown status or reason")
+    if why:  # the decision is the person's data: the fitted score (plan phase 7) learns from it
+        with db() as con:
+            con.execute("update jobs set status='skipped', data=json_set(coalesce(data, '{}'), '$.skip', json(?)) where key=?",
+                        (json.dumps({"reason": why, "at": date.today().isoformat()}), key))
+        return {"ok": True}
     with db() as con:
         con.execute("update jobs set status=? where key=?", (status, key))
         if status in KEPT:  # the person's choice sticks: a re-score never hides it again
@@ -92,7 +109,7 @@ async def job_applicants(key: str):
     if "linkedin" in pf.Preferences.model_validate(pf.read("preferences")).sources_off:
         return {"applicants": known}
     from starlette.concurrency import run_in_threadpool
-    got = await run_in_threadpool(sources.applicants, job.get("url") or "")
+    got = await run_in_threadpool(boards.applicants, job.get("url") or "")
     if got:
         with db() as con:
             con.execute("update jobs set data=json_set(coalesce(data, '{}'), '$.applicants', json(?)) where key=?", (json.dumps(got), key))
@@ -234,12 +251,13 @@ async def update_application(app_id: int, request: Request):
         if "interview_at" in b or fields.get("status"):
             if not re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d)?", b.get("interview_at") or ""):
                 raise HTTPException(422, "interview_at must be YYYY-MM-DDTHH:MM")
-            data = json.loads((con.execute("select data from applications where id=?", (app_id,)).fetchone() or {"data": "{}"})["data"] or "{}")
+            keys = {}  # only these keys: a reply the mail check records meanwhile stays
             if "interview_at" in b:  # the next interview, "YYYY-MM-DDTHH:MM" or "": the Upcoming list and the reminders read it
-                data["interview_at"] = b["interview_at"] or ""
+                keys["$.interview_at"] = b["interview_at"] or ""
             if fields.get("status"):  # a status set by hand has no reply to date it: Closed is sorted by this day
-                data["status_at"] = date.today().isoformat()
-            con.execute("update applications set data=? where id=?", (json.dumps(data), app_id))
+                keys["$.status_at"] = date.today().isoformat()
+            con.execute(f"update applications set data=json_set(coalesce(data, '{{}}'), {', '.join('?, ?' for _ in keys)}) where id=?",
+                        [x for kv in keys.items() for x in kv] + [app_id])
         row = con.execute("select folder from applications where id=?", (app_id,)).fetchone()
     if row and row["folder"] and fields.get("status") not in (None, "pending"):  # sent (or closed): the current folder is done
         apply.clear_current(home() / "applications" / row["folder"])

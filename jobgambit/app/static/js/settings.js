@@ -94,7 +94,7 @@ document.addEventListener("alpine:init", () => {
     sourceHealth(s) {  // its last result, and how often each search word comes round there
       const h = this.health[s], c = this.coverageOf(s);
       const last = !h ? t("settings.never") : h.error || `${h.count} ${t("settings.found")} · ${h.last}`;
-      return c ? last + " · " + t(c.gap ? "settings.coverage_gap" : "settings.coverage", { n: c.queries, d: c.cycle, back: c.lookback }) : last;
+      return c ? last + " · " + t(c.gap ? "settings.coverage_gap" : "settings.coverage", { n: c.queries, d: c.days, back: c.lookback }) : last;
     },
     coverageOf(s) { return Object.values(this.coverage).map(x => x[s]).find(Boolean); },
     async testAI() {
@@ -115,24 +115,28 @@ document.addEventListener("alpine:init", () => {
       return String(v);
     },
 
-    async data(k) {
-      if (k === "folder") api("/api/open-folder", { method: "POST" });
-      if (k === "backup") download(await api("/api/backup"), "jobgambit-backup.zip");
-      if (k === "csv") download(await api("/api/export/applications.csv"), "my-applications.csv");
-      if (k === "json") {
-        const data = await api("/api/export/json-resume");
-        download(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), "resume.json");
-      }
-      if (k === "prompts") api("/api/playbooks/open", { method: "POST" });
+    async data(k) {  // a failure says so (it used to fail without a word)
+      try {
+        if (k === "folder") await api("/api/open-folder", { method: "POST" });
+        if (k === "backup") download(await api("/api/backup"), "jobgambit-backup.zip");
+        if (k === "csv") download(await api("/api/export/applications.csv"), "my-applications.csv");
+        if (k === "json") {
+          const data = await api("/api/export/json-resume");
+          download(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), "resume.json");
+        }
+        if (k === "prompts") await api("/api/playbooks/open", { method: "POST" });
+      } catch (e) { Alpine.store("toast").show(e.message, "bad"); }
     },
     async deleteAll() {
       if (this.confirm !== "DELETE") return;
-      const result = await api("/api/delete-everything", { json: { confirm: "DELETE" } });
-      if (!result.ok) {
-        Alpine.store("toast").show(result.remaining.map(x => x.path + ': ' + x.reason).join('; '), "bad");
-        return;
-      }
-      await api("/api/quit", { method: "POST" });
+      try {
+        const result = await api("/api/delete-everything", { json: { confirm: "DELETE" } });
+        if (!result.ok) {
+          Alpine.store("toast").show(result.remaining.map(x => x.path + ': ' + x.reason).join('; '), "bad");
+          return;
+        }
+        await api("/api/quit", { json: { force: true } });  // everything is deleted: nothing left to finish
+      } catch (e) { return Alpine.store("toast").show(e.message, "bad"); }
       document.body.innerHTML = `<main><div class="card">${t("settings.deleted")}</div></main>`;
     },
   }));

@@ -1,0 +1,93 @@
+<div x-data="coverage" class="coverage">
+  <div class="page-head"><div>
+    <h1 x-text="t('tabs.coverage')"></h1>
+    <p class="small muted" x-text="t('coverage.intro')"></p>
+  </div></div>
+  <div class="msg bad" x-show="err" role="alert"><span x-text="err"></span> <button class="btn sm" type="button" @click="init()" x-text="t('retry')"></button></div>
+  <p class="muted" x-show="loading" aria-busy="true" x-text="t('working')"></p>
+
+  <template x-if="r">
+    <div class="stack">
+      <!-- 1. sources -->
+      <section class="panel" aria-labelledby="cv-src">
+        <h2 id="cv-src" x-text="t('coverage.sources.t')"></h2>
+        <p class="small muted" x-text="t('coverage.sources.d')"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th x-text="t('coverage.sources.source')"></th><th x-text="t('coverage.sources.found')"></th><th x-text="t('coverage.sources.board')"></th>
+            <th x-text="t('coverage.sources.went_for')"></th><th x-text="t('coverage.sources.only_here')"></th><th x-text="t('coverage.sources.last')"></th></tr></thead>
+          <tbody><template x-for="s in r.sources" :key="s.source"><tr :class="broken(s) && 'bad'">
+            <td x-text="s.source"></td><td x-text="n(s.found)"></td><td x-text="n(s.board)"></td><td x-text="n(s.went_for)"></td><td x-text="n(s.only_here)"></td>
+            <td x-text="s.health ? (s.health.error || t('coverage.sources.last_n', {n: s.health.count})) + (broken(s) ? ' · ' + t('coverage.sources.broken') : '') : '–'"></td>
+          </tr></template></tbody>
+        </table></div>
+      </section>
+
+      <!-- 2. search words -->
+      <section class="panel" aria-labelledby="cv-q">
+        <h2 id="cv-q" x-text="t('coverage.queries.t')"></h2>
+        <p class="headline" :class="cutOff().length && 'warn'" x-text="t('coverage.queries.head', {cut: cutOff().length, never: never()})"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th x-text="t('coverage.queries.board')"></th><th x-text="t('coverage.queries.words')"></th><th x-text="t('coverage.queries.never')"></th>
+            <th x-text="t('coverage.queries.recent')"></th><th x-text="t('coverage.queries.cut')"></th></tr></thead>
+          <tbody><template x-for="[b, v] in Object.entries(r.queries)" :key="b"><tr>
+            <td x-text="b"></td><td x-text="v.words"></td><td x-text="v.never.length"></td><td x-text="v.recent"></td><td :class="v.cut_off.length && 'warn'" x-text="v.cut_off.length"></td>
+          </tr></template></tbody>
+        </table></div>
+        <details x-show="cutOff().length"><summary x-text="t('coverage.queries.cut_list')"></summary>
+          <ul class="small"><template x-for="c in cutOff()" :key="c.board + c.q"><li x-text="t('coverage.queries.cut_item', c)"></li></template></ul>
+        </details>
+        <h3 x-text="t('coverage.unsearched.t')"></h3>
+        <p class="small" x-text="r.unsearched.fitting ? t('coverage.unsearched.d', {share: pct(r.unsearched.share), n: r.unsearched.no_word, of: r.unsearched.fitting}) : t('coverage.unsearched.none')"></p>
+        <p class="small muted" x-show="r.unsearched.top_words.length" x-text="r.unsearched.top_words.map(([w, k]) => `${w} (${k})`).join(', ')"></p>
+      </section>
+
+      <!-- 3. boards vs career sites -->
+      <section class="panel" aria-labelledby="cv-bs">
+        <h2 id="cv-bs" x-text="t('coverage.boards.t')"></h2>
+        <p class="headline" x-text="r.boards_vs_sites.sites ? t('coverage.boards.head', {share: pct(r.boards_vs_sites.share), a: pct(r.boards_vs_sites.low), b: pct(r.boards_vs_sites.high), n: r.boards_vs_sites.sites}) : t('coverage.boards.none')"></p>
+        <p class="small muted" x-text="t('coverage.boards.d')"></p>
+        <ul class="small"><template x-for="[b, k] in Object.entries(r.boards_vs_sites.per_board)" :key="b"><li x-text="`${b}: ${k} / ${r.boards_vs_sites.sites}`"></li></template></ul>
+      </section>
+
+      <!-- 4. employers -->
+      <section class="panel" aria-labelledby="cv-emp">
+        <h2 id="cv-emp" x-text="t('coverage.employers.t')"></h2>
+        <p class="headline" :class="noSite().length && 'warn'" x-text="t('coverage.employers.head', {working: r.employers.working, failing: r.employers.failing, empty: r.employers.empty})"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th x-text="t('coverage.employers.preferred')"></th><th x-text="t('coverage.employers.site')"></th><th x-text="t('coverage.employers.last')"></th></tr></thead>
+          <tbody><template x-for="p in r.employers.preferred" :key="p.name"><tr :class="(!p.site || p.off || p.error) && 'bad'">
+            <td x-text="p.name"></td><td x-text="p.site || t('coverage.employers.no_site')"></td><td x-text="p.error || (p.site ? n(p.last_count) : '–')"></td>
+          </tr></template></tbody>
+        </table></div>
+        <p class="small" x-text="t('coverage.employers.without', {n: r.employers.no_site.count, waiting: r.employers.waiting})"></p>
+        <p class="small muted" x-text="r.employers.no_site.top.join(', ')"></p>
+        <p class="small" x-show="r.employers.universe" x-text="t('coverage.employers.universe') + ' ' + Object.entries(r.employers.universe || {}).map(([s, k]) => `${k} ${s}`).join(' · ')"></p>
+        <a href="#settings" @click.prevent="$store.app.show('settings', 'sites')" x-text="t('coverage.employers.manage')"></a>
+      </section>
+
+      <!-- 5. reading -->
+      <section class="panel" aria-labelledby="cv-read">
+        <h2 id="cv-read" x-text="t('coverage.reading.t')"></h2>
+        <p class="headline" x-text="t('coverage.reading.head', {n: n(r.reading.unread), read: n(r.reading.read_yesterday)})"></p>
+        <p class="small muted" x-text="r.reading.top_sites.map(([h, k]) => `${h || '?'} (${k})`).join(', ')"></p>
+      </section>
+
+      <!-- 6. hidden -->
+      <section class="panel" aria-labelledby="cv-hid">
+        <h2 id="cv-hid" x-text="t('coverage.hidden.t')"></h2>
+        <p class="headline" :class="missHigh() && 'bad'"
+           x-text="audit().labels && audit().not_measured.length < Object.keys(audit().groups).length
+             ? t('coverage.hidden.head', {n: n(audit().hidden), a: n(audit().hidden_low), b: n(audit().hidden_high), share: pct(audit().miss_share)})
+             : t('coverage.hidden.none')"></p>
+        <ul class="small"><template x-for="[tag, k] in Object.entries(r.hidden.by_tag)" :key="tag"><li x-text="`${t('board.reason.' + (tag === 'junk' ? 'offtopic' : tag))}: ${n(k)}`"></li></template></ul>
+        <div class="table-wrap" x-show="audit().labels"><table>
+          <thead><tr><th x-text="t('coverage.hidden.group')"></th><th x-text="t('coverage.hidden.labels')"></th><th x-text="t('coverage.hidden.rate')"></th><th x-text="t('coverage.hidden.week')"></th></tr></thead>
+          <tbody><template x-for="[g, v] in Object.entries(audit().groups)" :key="g"><tr>
+            <td x-text="t('audit.group.' + g)"></td><td x-text="`${v.good} / ${v.good + v.ok}`"></td>
+            <td x-text="v.rate == null ? '–' : `${pct(v.rate)} (${pct(v.low)}–${pct(v.high)})`"></td><td x-text="v.hidden == null ? '–' : n(v.hidden) + ' / ' + n(v.rows)"></td>
+          </tr></template></tbody>
+        </table></div>
+      </section>
+    </div>
+  </template>
+</div>

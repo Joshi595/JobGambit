@@ -1,0 +1,10 @@
+# GitHub Pages builds the project page from this folder (Settings › Pages: main, /docs). Plain .md files become pages.
+title: JobGambit
+description: Find jobs, and send each one a CV and cover letter written for it, with the AI plan you already pay for. Runs on your own computer.
+theme: jekyll-theme-minimal
+logo: /images/logo.svg
+plugins:
+  - jekyll-seo-tag
+  - jekyll-sitemap
+image: /images/social.png
+lang: en

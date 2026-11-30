@@ -1,4 +1,5 @@
 """The person's data folder and database. Never inside the code folder or a git repo."""
+import contextlib
 import hashlib
 import os
 import sqlite3
@@ -96,6 +97,17 @@ MIGRATIONS = [
     "alter table ai_steps add column cache_5m integer default 0;",
     "alter table ai_steps add column cache_1h integer default 0;",
     "alter table needs add column detail text default '';",  # a card's last steps (JSON), from its send's trace
+    "alter table needs add column draft text default '';",  # a question card's suggested answer (never typed in)
+    # every count, Board load and audit draw scanned the table (70-170 ms each, many times a minute; 98,000 postings)
+    "create index if not exists jobs_status_seen on jobs(status, first_seen);",
+    # the lookups of a send scanned all 110,000 postings' JSON (45-100 ms each, several per send, 26 Nov): only the few
+    # postings that hold a tab or a send attempt are in these
+    "create index if not exists jobs_tab on jobs(json_extract(data, '$.target_id')) where json_extract(data, '$.target_id') is not null;",
+    "create index if not exists jobs_attempt on jobs(json_extract(data, '$.direct_attempt.state')) "
+    "where json_extract(data, '$.direct_attempt.state') is not null;",
+    "create index if not exists jobs_company on jobs(company);",
+    "create index if not exists needs_job on needs(job_key, done);",
+    "create index if not exists jobs_url on jobs(url);",
 ]
 
 
@@ -141,6 +153,41 @@ def db() -> sqlite3.Connection:
                     raise
             con.execute(f"pragma user_version={i}")
     return con
+
+
+@contextlib.contextmanager
+def locked(name: str, wait: float = 0, folder: Path | None = None):
+    """with locked("mail") as ok: one holder at a time across processes (the app, the daily search, the hourly check).
+    ok is False when another holds it for longer than wait seconds. The system frees the lock when its holder ends,
+    killed or not, so it can never go stale (a PID file did once Windows reused the PID); the file itself stays."""
+    path = (folder or home()) / "locks" / f"{name}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f, got, until = open(path, "a+b"), False, time.monotonic() + wait
+    try:
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got = True
+                break
+            except OSError:
+                if time.monotonic() >= until:
+                    break
+                time.sleep(0.2)
+        yield got
+    finally:
+        if got and sys.platform == "win32":
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        f.close()  # (flock is freed with the file)
 
 
 def atomic_write(path: Path, content: str | bytes):

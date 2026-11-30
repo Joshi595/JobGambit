@@ -3,6 +3,7 @@
   "tabs": {
     "setup": "Einrichtung",
     "board": "Stellen",
+    "coverage": "Abdeckung",
     "needs": "Für dich",
     "applications": "Meine Bewerbungen",
     "practice": "Üben",
@@ -24,6 +25,8 @@
   },
   "unsaved": "Du hast ungespeicherte Änderungen. Trotzdem verlassen?",
   "soon": "Kommt bald.",
+  "tab_failed": "Diese Seite wurde nicht geladen.",
+  "retry": "Erneut versuchen",
   "save": "Speichern",
   "saved": "Gespeichert.",
   "cancel": "Abbrechen",
@@ -56,6 +59,8 @@
     "update": "Nach Updates suchen",
     "export": "Profil als JSON Resume exportieren",
     "report": "Problembericht kopieren",
+    "feedback": "Feedback geben",
+    "star": "Auf GitHub einen Stern geben",
     "report_copied": "Kopiert. Persönliche Daten und gespeicherte Passwörter sind entfernt. Lies ihn, ergänze, was passiert ist, und füge ihn als neues Issue auf der GitHub-Seite von JobGambit ein.",
     "intro": "Prüfe, ob alles funktioniert, und behalte eine Sicherung.",
     "loading": "Wird geprüft…",
@@ -400,7 +405,28 @@
     "discard_confirm": "Diesen Entwurf wegwerfen? Der Job bleibt unter Stellen; Bewerben schreibt einen neuen.",
     "discarded": "Entwurf verworfen.",
     "skip": "Überspringen",
-    "skipped": "Übersprungen.",
+    "skipped": "Übersprungen. Warum?",
+    "skip_thanks": "Danke: Grund gemerkt.",
+    "parts_hint": "klicken, um zu sehen, woraus die Bewertung besteht",
+    "title_only": "Nur Titel",
+    "title_only_d": "Nach dem Titel beurteilt: der Text ist noch nicht gelesen, die Bewertung kann sich noch ändern.",
+    "no_text": "Kein Text gefunden",
+    "no_text_d": "Die Seite lieferte keinen Text: nur nach dem Titel beurteilt.",
+    "part": {
+      "title": "Titel",
+      "experience": "Wie dein Lebenslauf",
+      "skills": "Fähigkeiten",
+      "level": "Niveau",
+      "unknown": "unbekannt, bis der Text gelesen ist"
+    },
+    "skip_why": {
+      "senior": "Zu senior",
+      "language": "Sprache",
+      "field": "Nicht mein Fach",
+      "place": "Ort",
+      "company": "Firma",
+      "other": "Anderes"
+    },
     "starred_one": "Gemerkt: Er ist jetzt in der Liste Gemerkt.",
     "apply": "Bewerben",
     "search": "Jetzt suchen",
@@ -441,6 +467,7 @@
       "weak": "Schwache Passung",
       "type": "Andere Jobarten",
       "excluded": "Deine ausgeblendeten Wörter oder Firmen",
+      "abroad": "Außerhalb deiner Länder",
       "old": "Älter als 2 Monate",
       "duplicate": "Doppelt gelistet",
       "offtopic": "Themenfremd"
@@ -474,6 +501,8 @@
     "paused": "Entwurf gespeichert",
     "continue": "Fortsetzen",
     "applicants_d": "Wie viele sich beworben hatten, laut der öffentlichen LinkedIn-Seite (andere Jobbörsen zeigen es nicht). Wenige Bewerber: ein guter Zeitpunkt, sich zu bewerben.",
+    "unconfirmed": "Nicht als offen bestätigt",
+    "unconfirmed_d": "Keine Prüfung der letzten Woche konnte bestätigen, dass sie noch offen ist (die Seite blockt Prüfungen oder baut sich per Skript auf). Vor der Bewerbung öffnen.",
     "note_ph": "Eine Notiz für dich…"
   },
   "sites": {
@@ -558,7 +587,7 @@
     "u_thinking": "Denken",
     "u_out": "Aus",
     "u_cost": "Kosten*",
-    "u_note": "Tokens. *Was dieselben Aufrufe zu API-Preisen kosten würden; bei einem Claude-Abo zählen sie stattdessen gegen deine Nutzungslimits (gecachte Tokens zählen viel weniger).",
+    "u_note": "Tokens. *Was dieselben Aufrufe zu API-Preisen kosten würden; bei einem Claude- oder ChatGPT-Abo zählen sie stattdessen gegen deine Nutzungslimits (gecachte Tokens zählen viel weniger).",
     "u": {
       "Tailor": "Lebenslauf + Anschreiben",
       "Review": "Prüfer",
@@ -820,6 +849,8 @@
       "job_types": "Jobarten",
       "places": "Orte",
       "radius_km": "Entfernung (km)",
+      "board_min_score": "Mindestpunktzahl",
+      "max_age": "Höchstalter (Tage)",
       "remote": "Remote-Arbeit",
       "salary": "Gehalt",
       "start": "Frühester Start",
@@ -870,6 +901,11 @@
     "places_d": "Durch Komma getrennt. Leer = das ganze Land.",
     "radius": "Entfernung",
     "radius_d": "Kilometer um jeden Ort.",
+    "min_score": "Mindestpunktzahl",
+    "min_score_d": "Stellen mit weniger Punkten kommen unter Weniger relevant.",
+    "min_score_lower": "10 weniger brächte etwa {y} Stellen pro Woche mehr, davon etwa {x}, die du wollen würdest (aus deinen Prüfungen ausgeblendeter Stellen).",
+    "max_age": "Höchstalter",
+    "max_age_d": "Tage seit der Ausschreibung. Ältere Stellen kommen unter Weniger relevant und werden nie beworben.",
     "remote": "Remote-Arbeit",
     "remote_d": "Welche Arbeitsorte behalten werden.",
     "daily": "Jeden Tag suchen",
@@ -909,7 +945,7 @@
     "style_d": "Deine Vorgaben für Lebenslauf und Anschreiben, die Länge des Anschreibens, dein eigenes Anschreiben und Erkenntnisse, mit KI-Hilfe: alles unter Profil › Schreiben.",
     "lessons_hint": "Leer, bis du etwas korrigierst.",
     "agent": "Welche KI",
-    "agent_d": "Das KI-Abo, das JobGambit auf diesem Computer nutzt. Claude läuft ohne Werkzeuge; ChatGPT und Google sind in der Beta und können Dateien auf diesem Computer lesen.",
+    "agent_d": "Das KI-Abo, das JobGambit auf diesem Computer nutzt. Claude und ChatGPT laufen ohne Werkzeuge; Google ist in der Beta und kann Dateien auf diesem Computer lesen.",
     "not_installed": "nicht installiert",
     "agent_beta": "Beta: kann Dateien auf diesem Computer lesen",
     "cost": "Kostenstufe",
@@ -1254,6 +1290,86 @@
     "add_hint": "Eine weitere Frage, die dir ein Formular gestellt hat…",
     "add": "Frage hinzufügen",
     "remove_q": "Frage entfernen: {q}"
+  },
+  "coverage": {
+    "intro": "Was die Suche sieht und was ihr noch entgehen kann: nach Quelle, Suchwort, Karriereseite und Arbeitgeber.",
+    "sources": {
+      "t": "Quellen (30 Tage)",
+      "d": "Nur hier: Stellen, für die du dich entschieden hast und die keine andere Quelle fand.",
+      "source": "Quelle",
+      "found": "Gefunden",
+      "board": "Auf dem Board",
+      "went_for": "Gewählt",
+      "only_here": "Nur hier",
+      "last": "Letzter Lauf",
+      "last_n": "{n} gefunden",
+      "broken": "3 Läufe in Folge nichts"
+    },
+    "queries": {
+      "t": "Suchwörter",
+      "head": "{cut} am Limit der Börse abgeschnitten · {never} noch nie gesucht",
+      "board": "Börse",
+      "words": "Wörter",
+      "never": "Nie gesucht",
+      "recent": "Letzte 3 Tage",
+      "cut": "Abgeschnitten",
+      "cut_list": "Am Limit der Börse abgeschnittene Wörter",
+      "cut_item": "{board} · {q}: {n} gefunden ({days} Tage zurück)"
+    },
+    "unsearched": {
+      "t": "Was deine Wörter nicht finden",
+      "d": "{share} der passenden Stellen von Karriereseiten und Feeds ({n} von {of}) haben keinen deiner Titel und keines deiner Suchwörter im Titel. Die Börsen, mit deinen Wörtern durchsucht, verpassen solche Stellen. Ihre häufigsten Titelwörter:",
+      "none": "Noch keine passenden Stellen von Karriereseiten oder Feeds."
+    },
+    "boards": {
+      "t": "Börsen gegen Karriereseiten",
+      "head": "Die Börsen hatten auch {share} der passenden Stellen, die Karriereseiten listeten ({a} bis {b}, {n} Stellen).",
+      "d": "Eine Untergrenze: eine Stelle mit anderem Titel auf einer Börse zählt nicht als dieselbe.",
+      "none": "Noch keine passenden Karriereseiten-Stellen von vor 3 bis 30 Tagen."
+    },
+    "employers": {
+      "t": "Arbeitgeber",
+      "head": "{working} Karriereseiten funktionieren · {failing} schlagen fehl · {empty} leer",
+      "preferred": "Bevorzugter Arbeitgeber",
+      "site": "Karriereseite",
+      "last": "Letzter Scan",
+      "no_site": "keine",
+      "without": "{n} Firmen mit einer passenden Stelle haben keine Karriereseite ({waiting} warten auf die Namensprüfung):",
+      "manage": "Einstellungen › Karriereseiten",
+      "universe": "Arbeitgeberliste (Robotikfirmen, Start-ups, deine bevorzugten):"
+    },
+    "reading": {
+      "t": "Lesen",
+      "head": "{n} nach dem Titel beurteilte Stellen warten auf ihren Text · {read} Texte gestern gelesen"
+    },
+    "hidden": {
+      "t": "Vom Filter ausgeblendet (diese Woche)",
+      "head": "Der Filter blendet etwa {n} Stellen pro Woche aus, die du wollen würdest ({a} bis {b}): höchstens {share} von dem, wofür du dich entscheidest.",
+      "none": "Prüfe ausgeblendete Stellen auf dem Board, um das zu messen.",
+      "group": "Gruppe",
+      "labels": "Passt / geprüft",
+      "rate": "Anteil passend",
+      "week": "Gewollt / diese Woche"
+    }
+  },
+  "audit": {
+    "title": "{n} ausgeblendete Stellen prüfen (1 Minute)",
+    "title_done": "Ausgeblendete Stellen für heute geprüft",
+    "intro": "Zufällig gezogen aus dem, was der Filter diese Woche ausgeblendet hat. Deine Antworten zeigen, wie viele passende Stellen er noch versteckt.",
+    "good": "Passt",
+    "ok": "Zu Recht ausgeblendet",
+    "unsure": "Unsicher",
+    "done": "Diese Woche blendet der Filter etwa {n} Stellen aus, die du wollen würdest ({a} bis {b}).",
+    "thanks": "Danke. Die Schätzung erscheint, sobald mehr Gruppen Antworten haben.",
+    "group": {
+      "excluded": "eines deiner Ausschlusswörter",
+      "ai_passed": "von der KI übergangen",
+      "unread": "nach dem Titel beurteilt",
+      "no_text": "kein Text gefunden",
+      "near": "knapp unter deinem Minimum",
+      "weak": "wenige Fähigkeiten passen",
+      "offtopic": "fachfremd"
+    }
   },
   "alerts": {
     "intro": "Erfahre von Vorstellungsgesprächen und Angeboten auf deinem Handy oder in deinem Chat. Die Links enthalten Zugangstokens, deshalb liegen sie im Passwortspeicher deines Computers.",

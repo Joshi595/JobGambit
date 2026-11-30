@@ -6,6 +6,7 @@ import keyring
 import pytest
 from fastapi.testclient import TestClient
 
+from jobgambit.core import net
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db
 
@@ -100,18 +101,18 @@ def test_update_installs_the_newest_release_never_main(monkeypatch):
     """An update installs a released version (a tag), so one bad push to main never reaches anyone. No tag readable:
     nothing is installed."""
     import sys
-    from jobgambit.core import sources, system
+    from jobgambit.core import system
     ran = []
     monkeypatch.setattr(system.shutil, "which", lambda name: sys.executable)  # "uv" is there
     monkeypatch.setattr(system.subprocess, "run", lambda cmd, **k: ran.append(cmd) or type("R", (), {"stdout": "ok", "stderr": ""})())
-    monkeypatch.setattr(sources, "get_json", lambda url, **k: [{"name": "v0.9.0"}, {"name": "v0.12.0"}, {"name": "v0.10.1"}, {"name": "nightly"}])
+    monkeypatch.setattr(net, "get_json", lambda url, **k: [{"name": "v0.9.0"}, {"name": "v0.12.0"}, {"name": "v0.10.1"}, {"name": "nightly"}])
     system.update()
     assert ran[-1][-1] == "jobgambit @ https://github.com/Joshi595/JobGambit/archive/refs/tags/v0.12.0.zip"
     ran.clear()
 
     def offline(url, **k):
         raise RuntimeError("HTTP 404")
-    monkeypatch.setattr(sources, "get_json", offline)
+    monkeypatch.setattr(net, "get_json", offline)
     assert "Nothing was changed" in system.update() and not ran
 
 
@@ -149,14 +150,26 @@ def test_ai_answer_runs_start_in_an_empty_folder(monkeypatch, tmp_path):
     assert Looks().run("p", {"type": "object"}, files={"cv.png": b"\x89PNG"})["files"] == ["cv.png"]
 
 
+def test_a_test_cannot_look_up_a_real_host():
+    """Tests never reach the internet (22 Nov: about 205 did real lookups): a lookup of anything but this computer
+    fails, so net.http answers "unreachable"; the browser-like client is stubbed too."""
+    import socket
+    from curl_cffi import requests as browser
+    with pytest.raises(socket.gaierror):
+        socket.getaddrinfo("example.com", 443)
+    assert socket.getaddrinfo("127.0.0.1", 80) and socket.getaddrinfo("localhost", 80)
+    assert net.http("https://example.com/")[0] == 0
+    with pytest.raises(OSError):
+        browser.request("GET", "https://www.stepstone.de/")
+
+
 def test_a_stepstone_answer_from_a_private_address_is_dropped(monkeypatch):
     from curl_cffi import requests as browser
-    from jobgambit.core import sources
 
     class Answer:
         status_code, text, url = 200, "the app's own data", "http://127.0.0.1:8790/api/health"
     monkeypatch.setattr(browser, "request", lambda *a, **k: Answer())
-    status, body, _ = sources.http("https://www.stepstone.de/jobs/nurse")
+    status, body, _ = net.http("https://www.stepstone.de/jobs/nurse")
     assert status == 0 and body == ""
 
 
@@ -210,7 +223,6 @@ def test_unexpected_errors_redact_saved_secrets(home, monkeypatch):
 
 
 def test_partial_deletion_reports_what_remains(home, monkeypatch):
-    from jobgambit.core import secrets
     (home / "keep.txt").write_text("example", encoding="utf-8")
     unlink = Path.unlink
     def locked(path, *args, **kwargs):
@@ -229,6 +241,76 @@ def test_failed_secret_deletion_retains_its_index(home, monkeypatch):
     monkeypatch.setattr(keyring, "delete_password", lambda *a: (_ for _ in ()).throw(keyring.errors.PasswordDeleteError("locked")))
     assert secrets.delete_all() == ["example_password"]
     assert secrets.names() == ["example_password"]
+
+
+def test_a_backup_is_complete_or_absent(home, monkeypatch):
+    """22 Nov a broken zip was left under the final name: a backup is written beside it and only then takes the name, so
+    a failure leaves the last good backup (or nothing), never half of one. The mail check's state goes in too (a restore
+    without it read two weeks of mail again and sent old interview alerts once more)."""
+    import zipfile
+    from jobgambit.core import system
+    pf.write("profile", {"basics": {"name": "Synthetic"}})
+    (home / "mail_state.json").write_text('{"seen": ["<a@x>"]}', encoding="utf-8")
+    with db() as con:
+        con.execute("insert into jobs(key, title, url, status) values ('k', 'Nurse', 'https://x/1', 'new')")
+    target = home.parent / "backup.zip"
+    system.backup(target)
+    good = target.read_bytes()
+    assert {"jobgambit.db", "mail_state.json", "profile/master_cv.yaml"} <= set(zipfile.ZipFile(target).namelist())
+    write = zipfile.ZipFile.write
+    monkeypatch.setattr(zipfile.ZipFile, "write", lambda self, f, name=None, *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+                        if str(name).startswith("profile") else write(self, f, name, *a, **k))
+    with pytest.raises(OSError):
+        system.backup(target)
+    assert target.read_bytes() == good and not list(home.parent.glob("backup.zip.*"))
+
+
+
+
+def test_backup_then_restore_round_trips_a_data_folder(home):
+    """There was no restore. It puts a backup back as the data folder, keeps the folder it replaces beside it, carries
+    over what a backup leaves out (browser sign-ins, uploads, run logs), and refuses a backup from a newer version."""
+    import sqlite3
+    from jobgambit.core import system
+    pf.write("profile", {"basics": {"name": "Synthetic"}})
+    with db() as con:
+        con.execute("insert into jobs(key, title, url, status) values ('k', 'Nurse', 'https://x/1', 'new')")
+    saved = home.parent / "saved.zip"
+    system.backup(saved)
+    (home / "browser").mkdir()
+    (home / "browser" / "Cookies").write_text("signed in", encoding="utf-8")
+    with db() as con:
+        con.execute("delete from jobs")
+    pf.write("profile", {"basics": {"name": "Changed"}})
+    con = None
+    __import__("gc").collect()  # db() leaves its connections open until collected: a restore runs with none
+    said = system.restore(saved)
+    assert "vectors" in said
+    with db() as con:
+        assert con.execute("select key from jobs").fetchall()[0][0] == "k"
+    assert pf.read("profile")["basics"]["name"] == "Synthetic" and (home / "browser" / "Cookies").read_text(encoding="utf-8") == "signed in"
+    before = list(home.parent.glob(f"{home.name}.before-restore-*"))
+    assert len(before) == 1 and (before[0] / "jobgambit.db").exists()
+    newer = home.parent / "newer.zip"
+    with db() as con:
+        con.execute("pragma user_version = 9999")
+    system.backup(newer)
+    with db() as con:
+        con.execute(f"pragma user_version = {len(__import__('jobgambit.core.data', fromlist=['x']).MIGRATIONS)}")
+    con = None
+    __import__("gc").collect()
+    with pytest.raises(SystemExit, match="newer"):
+        system.restore(newer)
+    assert sqlite3.connect(home / "jobgambit.db").execute("select count(*) from jobs").fetchone()[0] == 1  # untouched
+
+
+def test_the_log_keeps_its_history(home):
+    """The log wiped itself at 1 MB, history and all: past 1 MB it becomes app.log.1 and a new one starts."""
+    import logging
+    from jobgambit.app import server
+    (home / "app.log").write_text("x" * 1_000_001, encoding="utf-8")
+    server.AppLog().emit(logging.LogRecord("jobgambit", logging.INFO, "", 0, "after the turn", None, None))
+    assert (home / "app.log.1").stat().st_size == 1_000_001 and "after the turn" in (home / "app.log").read_text(encoding="utf-8")
 
 
 def test_backup_can_stream_to_a_file(home):

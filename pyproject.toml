@@ -1,6 +1,6 @@
 [project]
 name = "jobgambit"
-version = "0.22.4"
+version = "0.49.0"
 description = "Find jobs and tailor your CV and cover letter with the AI plan you already have. Runs on your own computer."
 readme = "README.md"
 license = "MIT"
@@ -34,6 +34,18 @@ dev = ["pytest>=8", "httpx2"]
 
 [tool.pytest.ini_options]
 filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning", "error::pytest.PytestUnraisableExceptionWarning"]
+faulthandler_timeout = 300  # a test that hangs prints every thread's stack (13 Nov: 56 min, no hint)
+faulthandler_exit_on_timeout = true  # ...and ends the run (22 Nov: a browser test hung 81 min)
+markers = ["browser: starts a real Chrome or Edge (quick run: -m \"not browser\")"]
+
+[tool.ruff]
+line-length = 150
+
+[tool.ruff.lint]
+select = ["F", "E9"]  # undefined names, unused imports, syntax errors: no style rules, no formatter
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_engine.py" = ["F811"]  # the `portal` fixture is imported from test_fill and named by each test
 
 [build-system]
 requires = ["hatchling"]

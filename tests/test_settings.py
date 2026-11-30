@@ -5,7 +5,9 @@ import keyring
 import pytest
 from fastapi.testclient import TestClient
 
-from jobgambit.core import ai, alerts, mail, secrets, sources
+from jobgambit.core import boards
+from jobgambit.core import net
+from jobgambit.core import ai, alerts, enrich, mail, queries, secrets
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db
 
@@ -24,6 +26,61 @@ def home(tmp_path, monkeypatch):
 def client():
     from jobgambit.app import server
     return TestClient(server.app, base_url="http://127.0.0.1", headers={"x-token": server.TOKEN})
+
+
+def _less(n=250):
+    """n filtered postings: thousands tie on one score in real data, so every third shares one."""
+    from datetime import date, timedelta
+    from jobgambit.core.data import db
+    reasons = ["[weak] a", "[abroad] b", "[old] c", "off-topic d"]
+    with db() as con:
+        con.executemany("insert into jobs(key, title, company, location, country, url, status, score, why, first_seen) "
+                        "values (?, ?, 'Acme', 'Berlin', ?, ?, 'filtered', ?, ?, ?)",
+                        [(f"k{i:03}", f"Engineer {i}", "FR" if i % 10 == 0 else "DE", f"https://x/{i}", 20 if i % 3 else i,
+                          reasons[i % 4], (date.today() - timedelta(days=i % 40)).isoformat()) for i in range(n)])
+
+
+def test_less_relevant_comes_in_pages_that_never_repeat(home):
+    """Opening Less relevant sent all 89,077 hidden postings at once (81 MB, 2.2 s): it comes in pages of 100 now, in
+    a fixed order (thousands tie on one score: without a last key pages repeat rows), filtered on the server."""
+    _less()
+    c = client()
+    for sort in ("fit", "new", "deadline"):
+        seen, offset = [], 0
+        while True:
+            page = c.get(f"/api/board?show=filtered&sort={sort}&offset={offset}").json()
+            seen += [r["key"] for r in page["rows"]]
+            offset += 100
+            if offset >= page["total"]:
+                break
+        assert len(seen) == len(set(seen)) == 250, sort
+    got = c.get("/api/board?show=filtered&reason=abroad&country=DE&q=engineer 1").json()
+    assert got["rows"] and all(r["reason"] == "abroad" and r["country"] in ("DE", "") and "engineer 1" in r["title"].lower()
+                                for r in got["rows"])
+    assert set(c.get("/api/board?show=filtered").json()["countries"]) == {"DE", "FR"}
+    week = c.get("/api/board?show=filtered&days=7").json()
+    assert week["total"] == sum(1 for i in range(250) if i % 40 <= 7)
+
+
+def test_the_reason_counts_match_the_rows(home):
+    _less(80)
+    c = client()
+    first = c.get("/api/board?show=filtered&country=DE").json()
+    for reason, n in first["counts"].items():
+        assert c.get(f"/api/board?show=filtered&country=DE&reason={reason}&limit=500").json()["total"] == n, reason
+    assert sum(first["counts"].values()) == first["total"] and first["counts"]["offtopic"] > 0
+    assert c.get("/api/board?show=filtered&offset=100").json()["counts"] is None  # the next pages don't count again
+
+
+def test_quit_waits_for_a_running_search_unless_told(home, monkeypatch):
+    """Quitting in the middle of a search cut it off (20 Nov): it asks first now."""
+    from jobgambit.app import server
+    from jobgambit.core import search
+    monkeypatch.setitem(search.STATUS, "running", True)
+    monkeypatch.setattr(server, "SERVER", type("S", (), {"should_exit": False})())
+    c = client()
+    assert c.post("/api/quit", json={}).status_code == 409 and not server.SERVER.should_exit
+    assert c.post("/api/quit", json={"force": True}).status_code == 200 and server.SERVER.should_exit
 
 
 def test_csv_export_never_runs_formulas(home):
@@ -95,6 +152,8 @@ def test_mail_test_reads_and_sends_itself_a_mail(home, monkeypatch):
         def __exit__(self, *a): pass
         def login(self, user, pw): calls.append(("smtp login", user, pw))
         def send_message(self, msg): calls.append(("sent", msg["To"], msg["Subject"]))
+        def quit(self): pass
+        def close(self): pass
 
     monkeypatch.setattr(mail.imaplib, "IMAP4_SSL", Imap)
     monkeypatch.setattr(mail.smtplib, "SMTP_SSL", Smtp)
@@ -130,15 +189,15 @@ def test_alert_channels_are_masked_added_and_removed(home):
 def test_telegram_finds_the_chat(monkeypatch):
     token = "123456789:AAHfakeTokenForTests_abcdefghij"
     calls = []
-    monkeypatch.setattr(sources, "get_json", lambda url: calls.append(url) or {"result": [
+    monkeypatch.setattr(net, "get_json", lambda url: calls.append(url) or {"result": [
         {"message": {"chat": {"id": 111}}}, {"message": {"chat": {"id": 4242}, "text": "hi"}}]})
     assert alerts.telegram(token) == f"tgram://{token}/4242" and calls == [f"https://api.telegram.org/bot{token}/getUpdates"]
-    monkeypatch.setattr(sources, "get_json", lambda url: {"result": []})
+    monkeypatch.setattr(net, "get_json", lambda url: {"result": []})
     with pytest.raises(ValueError, match="message first"):
         alerts.telegram(token)
     with pytest.raises(ValueError, match="bot token"):
         alerts.telegram("not a token")
-    monkeypatch.setattr(sources, "get_json", lambda url: (_ for _ in ()).throw(RuntimeError("HTTP 401")))
+    monkeypatch.setattr(net, "get_json", lambda url: (_ for _ in ()).throw(RuntimeError("HTTP 401")))
     with pytest.raises(ValueError, match="didn't accept"):
         alerts.telegram(token)
 
@@ -354,15 +413,36 @@ def test_source_that_finds_nothing_three_times_sends_one_alert(home, monkeypatch
     from jobgambit.core import search
     sent = []
     pf.write("preferences", {**pf.Preferences().model_dump(), "targets": [{"code": "DE"}], "titles": ["Robotics Engineer"], "remote": "onsite"})
-    monkeypatch.setattr(search, "pack_sources", lambda cc: ({}, {}, {"emptyfeed"}))
-    monkeypatch.setattr(sources, "global_boards", lambda cc: {"emptyfeed": lambda q, ctx: []})
+    monkeypatch.setattr(queries, "pack_sources", lambda cc: ({}, {}, {"emptyfeed"}))
+    monkeypatch.setattr(boards, "global_boards", lambda cc: {"emptyfeed": lambda q, ctx: []})
     monkeypatch.setattr(alerts, "send", lambda event, title, body, **k: sent.append((event, title)))
     for name in ("seed", "probe", "learn_all"):
         monkeypatch.setattr(search.sites, name, lambda *a, **k: 0)
     monkeypatch.setattr(search.sites, "active", lambda: [])
-    monkeypatch.setattr(search, "enrich", lambda *a, **k: None)
+    monkeypatch.setattr(enrich, "enrich", lambda *a, **k: None)
     monkeypatch.setattr(search, "after_search", lambda *a, **k: None)
     for _ in range(4):
         search.run()
     assert search.health()["emptyfeed"]["streak"] == 4
     assert [e for e, _ in sent] == ["sources"] and "emptyfeed" in sent[0][1]  # once, on the third empty run
+
+
+def test_a_missed_posting_says_whether_the_search_had_seen_it(home, monkeypatch):
+    """A link the person pastes that no search found: was the job never seen, or seen and filtered (and why)?"""
+    from jobgambit.core import posting, sites
+    monkeypatch.setattr(sites, "learn", lambda *a, **k: None)
+    text = "We build perception for drones and need computer vision engineers with Python and C++. " * 8
+    pages = {"https://acme.example/jobs/cv": {"title": "Computer Vision Engineer (m/f/d)", "company": "Acme", "description": text},
+             "https://acme.example/jobs/new": {"title": "Software Developer", "company": "Acme", "description": text}}
+    monkeypatch.setattr(posting, "read_url", lambda url: dict(pages[url]))
+    with db() as con:
+        con.execute("insert into jobs(key, title, company, url, source, status, why, first_seen, data) values "
+                    "('acme_cv', 'Computer Vision Engineer', 'Acme GmbH', 'https://linkedin/1', 'linkedin', 'filtered', '[junk] ', '2026-10-08', '{}')")
+    why = {}
+    for url in pages:
+        key = client().post("/api/jobs/intake", json={"url": url}).json()["key"]
+        with db() as con:
+            why[url] = json.loads(con.execute("select data from jobs where key=?", (key,)).fetchone()[0]).get("missed_why")
+    assert why == {"https://acme.example/jobs/cv": "seen 2026-10-08 as filtered [junk]", "https://acme.example/jobs/new": "never seen"}
+
+

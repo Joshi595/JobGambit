@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from jobgambit.core import net
 from jobgambit.core import mail
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db
@@ -40,14 +41,14 @@ def test_a_legal_footer_is_no_rejection():
     receipt = ("Eingangsbestätigung | Ihre Bewerbung als Werkstudent. Guten Tag, vielen Dank für Ihre Bewerbung. Wir haben "
                "Ihre Unterlagen erhalten und nehmen uns Zeit, diese sorgfältig zu prüfen. Die Nachricht ist vertraulich und "
                "durch den Empfaenger bestimmt, soweit diese Nachricht im Einzelfall nicht einen anderweitigen Umgang erlaubt.")
-    assert mail.classify(receipt) == "acknowledgement"  # KORSCH, 7 Nov: filed as a rejection
+    assert mail.classify(receipt) == "acknowledgement"  # 7 Nov: filed as a rejection
     assert mail.classify("Leider haben wir uns anderweitig entschieden.") == "rejected"
     assert mail.classify("Die Stelle wurde bereits anderweitig besetzt.") == "rejected"
     assert mail.classify("Wir haben uns nach reiflicher Überlegung anderweitig orientiert.") == "rejected"
 
 
 def test_a_receipt_for_an_application_kept_as_not_sent_means_it_went_out():
-    assert mail.step({"status": "withdrawn"}, "acknowledgement") == "applied"  # NAIRON, 7 Nov: join.com sends at step 1
+    assert mail.step({"status": "withdrawn"}, "acknowledgement") == "applied"  # 7 Nov: join.com sends at step 1
     assert mail.step({"status": "pending"}, "acknowledgement") == "applied"
     assert mail.step({"status": "applied"}, "acknowledgement") is None
     assert mail.step({"status": "interview"}, "acknowledgement") is None
@@ -122,11 +123,11 @@ def test_link_by_sender_name_number_and_role():
              {"id": 10, "company": "Vektor Engineering GmbH", "role": "Machine Learning Engineer Automatisiertes Fahren (m/w/d)",
               "status": "applied", "data": "{}"}]
     assert mail.link(mail_("OVX Human Resources <mail@globalhr.ovx.example>", "Ihre Bewerbung"), rows)[0]["id"] == 8
-    sgp = rows + [{"id": 12, "company": "TKP Schneider Lindner & Partner", "role": "Werkstudent Generative KI", "status": "applied", "data": "{}"},
+    sgp = rows + [{"id": 12, "company": "RKW Weber Lindner & Partner", "role": "Werkstudent Generative KI", "status": "applied", "data": "{}"},
                   {"id": 13, "company": "Lindner GmbH & Co. KG", "role": "Werkstudent Anlagenbau", "status": "applied", "data": "{}"},
                   {"id": 14, "company": "Drive Ai GmbH", "role": "AI/ML Engineer Autonomous Systems", "status": "applied", "data": "{}"}]
-    assert mail.link(mail_("Ihre Bewerbung <noreply@karriere.tkp.example>", "Ihre Bewerbung bei TKP: Werkstudent Generative KI",
-                           "TKP Schneider Lindner & Partner"), sgp)[0]["id"] == 12
+    assert mail.link(mail_("Ihre Bewerbung <noreply@karriere.rkw.example>", "Ihre Bewerbung bei RKW: Werkstudent Generative KI",
+                           "RKW Weber Lindner & Partner"), sgp)[0]["id"] == 12
     assert mail.link(mail_("Stepstone <info@email.stepstone.example>", "Alex, your application for AI/ML Engineer (m/f/d) "
                            "Autonomous Systems has been sent"), sgp)[0]["id"] == 14
     benz = [{"id": 15, "company": "Autowerk AG", "role": "Werkstudent ADAS EE-Inbetriebnahme Fahrwerk", "status": "applied", "data": "{}"},
@@ -265,6 +266,8 @@ def test_a_receipt_goes_to_the_application_sent_just_before_it(home):
     assert mail.link(m, rows, "rejected")[0] is None  # a rejection is never matched by date: the person says
 
 
+
+
 def test_ai_reads_what_the_rules_cant(home, monkeypatch):
     """A linked human reply with no known phrase: the AI sorts it (summary, signal, time). Without AI it still lands in
     Needs you as "Read this" (a person wrote it), and a no-reply notice without a signal is filed."""
@@ -294,6 +297,81 @@ def test_ai_reads_what_the_rules_cant(home, monkeypatch):
     mail.check_replies()
     with db() as con:
         assert con.execute("select signal, done from mail_items where msg_id='<h@x>'").fetchone()[:] == ("unclear", 0)
+
+
+def test_a_status_set_during_the_mail_check_survives_a_receipt(home):
+    """The mail check reads every application, then reads mails for minutes (the AI): what the person set meanwhile
+    stays when a reply is recorded from that old copy, and the step a mail means is taken from the status as it is now."""
+    with db() as con:
+        con.execute("insert into applications(id, company, role, status, data) values (1, 'Acme', 'Engineer', 'applied', '{}')")
+        old = dict(con.execute("select * from applications where id=1").fetchone())
+        con.execute("update applications set status='offer', data=? where id=1", (json.dumps({"interview_at": "2026-12-01T10:00"}),))
+    with db() as con:
+        mail.record(con, dict(old), mail_("jobs@acme.example", "Your application", thread="t1"), "acknowledgement",
+                    mail.step(old, "acknowledgement"))
+        mail.record(con, dict(old), mail_("jobs@acme.example", "Interview invitation", thread="t1"), "interview",
+                    mail.step(old, "interview"))  # from the old copy: applied -> interview; it is an offer by now
+    with db() as con:
+        r = con.execute("select status, data from applications where id=1").fetchone()
+    data = json.loads(r["data"])
+    assert r["status"] == "offer" and data["interview_at"] == "2026-12-01T10:00" and data["thread"] == "t1"
+    assert [x["subject"] for x in data["replies"]] == ["Your application", "Interview invitation"]
+
+
+def test_two_interviews_due_in_one_check_each_remind_once(home, monkeypatch):
+    """Each reminder is queued with its own write (22 Nov: the loop held the database while the outbox wrote through a
+    second connection: "database is locked", the first mark rolled back and the second reminder never went out)."""
+    from datetime import timedelta
+    noon = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)  # after 22:00, "in 2 hours" is tomorrow: 4 reminders
+
+    class Noon(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return noon
+    monkeypatch.setattr(mail, "datetime", Noon)
+    soon = (noon + timedelta(hours=2)).isoformat(timespec="minutes")
+    with db() as con:
+        for i in (1, 2):
+            con.execute("insert into applications(id, company, role, status, data) values (?, ?, 'Engineer', 'interview', ?)",
+                        (i, f"Acme {i}", json.dumps({"interview_at": soon})))
+    mail.reminders()
+    mail.reminders()
+    with db() as con:
+        sent = [r[0] for r in con.execute("select key from alerts_out where event='interview'")]
+        marks = [json.loads(r[0])["reminded"] for r in con.execute("select data from applications order by id")]
+    assert len(sent) == 2 and len(set(sent)) == 2 and marks == [{"soon": soon}, {"soon": soon}]
+
+
+def test_two_mail_checks_never_run_together(home, monkeypatch):
+    """The app and the hourly task could both run the check and both rewrite mail_state.json (one's seen mails lost):
+    a second check while one runs says so and does nothing."""
+    from jobgambit.core import data
+    monkeypatch.setattr(mail, "fetch", lambda since: (_ for _ in ()).throw(AssertionError("a second check read mail")))
+    with data.locked("mail"):
+        assert mail.check_replies() == {"changed": [], "unclear": [], "to_check": [], "busy": "A check is already running."}
+        assert "already running" in mail.hourly()
+
+
+def test_an_alert_goes_out_once(home, monkeypatch):
+    """Two processes flushing the outbox at once picked the same unsent rows: one alert, sent twice. A flush waits for
+    the other's, which has sent it by then."""
+    import threading
+    from jobgambit.core import alerts, data
+    sent = []
+    monkeypatch.setattr(alerts, "urls", lambda: ["json://x"])
+    monkeypatch.setattr(alerts, "send", lambda event, title, body, **k: sent.append(title) or True)
+    with db() as con:
+        con.execute("insert into alerts_out(at, event, title, body, key) values (datetime('now', 'localtime'), 'interview', 'Hi', '', 'k')")
+    with data.locked("alerts"):  # another process is flushing
+        late = threading.Thread(target=alerts.flush)
+        late.start()
+        late.join(0.5)
+        assert sent == []  # waits for it
+        sent.append("Hi")  # the other process sends it meanwhile ...
+        with db() as con:
+            con.execute("update alerts_out set sent_at=datetime('now') where key='k'")  # ... and marks it
+    late.join(10)
+    assert sent == ["Hi"]
 
 
 def checked(monkeypatch, mails, rows=()):
@@ -670,3 +748,40 @@ def test_a_normal_password_gets_the_app_password_advice(home, monkeypatch):
     assert r.status_code == 422 and "app password made for JobGambit" in r.json()["detail"]
 
 
+
+
+def test_mail_triage_stops_at_a_usage_limit(home, monkeypatch):   # 0.28 P2: 10 failed calls in four days
+    from jobgambit.core import ai
+    monkeypatch.setattr("jobgambit.core.alerts.push", lambda *a, **k: True)
+    monkeypatch.setattr(mail, "triage", TRIAGE)
+    monkeypatch.setattr(ai, "chosen", lambda *a, **k: None)  # as if an AI app were installed (CI has none)
+    calls = []
+    monkeypatch.setattr(ai, "answer", lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(ai.UsageLimit("limit reached")))
+    mails = [mail_(f"Jane Doe {i} <jane{i}@acme-robotics.example>", f"Your application at Acme Robotics ({i})",
+                   "Hi, could we have a quick chat next week?") for i in range(3)]
+    items = checked(monkeypatch, mails, [{"id": 1, "company": "Acme Robotics", "role": "Data Engineer", "status": "applied"}])
+    assert len(calls) == 1 and len(items) == 3 and not any("couldn't read" in (i["summary"] or "") for i in items.values())
+
+
+def test_a_check_every_five_hours_is_not_caught_as_silent_after_four(home, monkeypatch):
+    """A check set to every 5 hours (25 Nov): the 3-hour watchdog ran a full check, AI triage too, at every app start."""
+    from datetime import timedelta
+    from jobgambit.core import scheduler
+    ran = []
+    monkeypatch.setattr(mail, "configured", lambda: True)
+    monkeypatch.setattr(mail, "hourly", lambda: ran.append("check"))
+    monkeypatch.setattr(scheduler, "ensure", lambda *a, **k: None)
+    monkeypatch.setattr(scheduler, "mail_hours", lambda: 5)
+    mail._save({"seen": [], "last": "", "ok_at": (datetime.now() - timedelta(hours=4)).isoformat(timespec="minutes")})
+    mail.watchdog(loud=False)
+    assert ran == []
+    mail._save({"seen": [], "last": "", "ok_at": (datetime.now() - timedelta(hours=7)).isoformat(timespec="minutes")})
+    mail.watchdog(loud=False)
+    assert ran == ["check"]
+
+
+def test_the_mail_tasks_repeat_is_read_from_its_xml():
+    from jobgambit.core import scheduler
+    assert scheduler.interval_hours("<Repetition><Interval>PT5H</Interval></Repetition>") == 5
+    assert scheduler.interval_hours("<Repetition><Interval>PT30M</Interval></Repetition>") == 0.5
+    assert scheduler.interval_hours("<Task/>") == 1  # an hourly task with no repeat of its own

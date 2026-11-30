@@ -4,7 +4,15 @@
 
 <p align="center">
   <b>Find jobs, and send each one a CV and cover letter written for it, with the AI plan you already pay for.</b><br>
-  Runs on your own computer. No server, no account, no tracking.
+  Runs on your own computer. No server, no account, no tracking.<br>
+  Job boards and companies' own career sites worldwide, plus a Germany pack: Bundesagentur für Arbeit, StepStone,
+  universities and student-job boards.
+</p>
+
+<p align="center">
+  <a href="https://joshi595.github.io/JobGambit/">Website</a> ·
+  <a href="https://joshi595.github.io/JobGambit/de.html">Deutsch</a> ·
+  <a href="https://github.com/Joshi595/JobGambit/discussions">Questions and feedback</a>
 </p>
 
 <p align="center">
@@ -15,7 +23,7 @@
   <a href="https://github.com/Joshi595/JobGambit/actions/workflows/ci.yml"><img alt="tests" src="https://github.com/Joshi595/JobGambit/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
-<p align="center"><img src="docs/images/board.png" alt="The Board: real postings ranked by fit, with the skills that matched" width="900"></p>
+<p align="center"><img src="docs/images/demo.gif" alt="JobGambit in 30 seconds: the Board ranks postings by fit, an application's review cards show every changed word, and the finished CV and letter come with their checks" width="900"></p>
 
 ---
 
@@ -27,7 +35,7 @@ else's server and pay for another subscription.
 
 JobGambit takes a different route:
 
-- **Your AI, your account.** It works through the AI app you already have (Claude, and in beta ChatGPT and Google's AI).
+- **Your AI, your account.** It works through the AI app you already have (Claude or ChatGPT; Google's AI in beta).
   No API keys, no extra subscription, no JobGambit cloud.
 - **Everything stays on your computer.** Your CV, your applications and your passwords are never sent to us. There is
   no "us" to send them to.
@@ -59,6 +67,12 @@ JobGambit takes a different route:
   text is read, and an optional AI second look rescues the ones the rules got wrong.
 - Shows how many people already applied, where LinkedIn shows it publicly.
 - Jobs you already applied to never come back, even when the same job turns up on another site.
+- **Every score explained:** the Board shows what a score is made of (the title, your skills, your level) and the
+  words a warning rests on ("asks 5+ years", "German required").
+- **Coverage:** one page on what the search sees and what it may miss: each source's health and results, the words
+  that never found anything, your preferred employers' career sites, and the postings still waiting to be read.
+- **The check of hidden postings:** a few filtered postings a day to label "good one" or "rightly hidden", which
+  measures how many wanted jobs the filter hides.
 
 **Writing**
 - Tailors your CV for each job from your master CV, and writes a one-page cover letter in your own voice and in the
@@ -100,6 +114,21 @@ JobGambit takes a different route:
 - **AI use, recorded:** every AI call is logged with its tokens, per application and per step (Settings › AI). A
   typical application takes two AI passes, about 30,000 tokens and a minute in our tests.
 
+## How it compares
+
+Other open-source projects in this space, as their READMEs describe them (November 2026):
+
+| | JobGambit | [career-ops](https://github.com/career-ops-hq/career-ops) | [AIHawk](https://github.com/feder-cr/Jobs_Applier_AI_Agent) | [Resume-Matcher](https://github.com/srbhr/Resume-Matcher) |
+|---|---|---|---|---|
+| What it's for | Finding jobs, tailored CV and letter, tracking, interview prep | Finding and scoring jobs, tailored CV, drafted answers, tracking | Applying to matching jobs automatically | Tailoring a resume and cover letter to a job description |
+| How you use it | An app in your browser | Inside your AI's terminal app | A terminal app that fills forms in Firefox | A web app on your computer (or Docker) |
+| AI | Your Claude or ChatGPT plan | Your AI terminal app (Claude Code, Codex and others), or an API or local models | An OrcaRouter API key | An API key, local models, or a Claude Code or ChatGPT plan |
+| Finds postings | Yes: boards, career sites, country packs | Yes: company career sites and providers | Yes: public sources | No: you paste the job description |
+| Who sends | You | You | The tool | You |
+| Licence | MIT | MIT | MIT | Apache-2.0 |
+
+JobGambit borrows ideas and code from career-ops (see the credits below).
+
 ## How it works
 
 ```mermaid
@@ -130,8 +159,8 @@ in the posting, run over the page limit, or can't be read by applicant-tracking 
 ### What you need
 
 - Windows 10/11, macOS or Linux.
-- A paid AI plan. **Claude** (Pro or Max) works best. ChatGPT (Plus or Pro, through Codex) and Google AI Pro
-  (through Antigravity) are in beta.
+- A paid AI plan: **Claude** (Pro or Max) or **ChatGPT** (Plus or Pro, through Codex). Google AI Pro (through
+  Antigravity) is in beta.
 - About 15 minutes for setup.
 
 ### Install
@@ -180,13 +209,14 @@ Tip: turn off "use my chats for training" in your AI account's privacy settings.
 <details>
 <summary><b>Where JobGambit looks for jobs</b></summary>
 
-- **Everywhere:** LinkedIn, Indeed and Glassdoor; remote-job feeds (Jobicy, Himalayas, RemoteOK).
+- **Everywhere:** LinkedIn, Indeed and Glassdoor; remote-job feeds (Jobicy, Himalayas).
 - **Regional boards:** Naukri (India), Bayt (Gulf), Bdjobs (Bangladesh), HelloWork (France), ZipRecruiter (US, Canada).
 - **Company career sites:** Greenhouse, Lever, Ashby, Workday, SmartRecruiters, SAP SuccessFactors, Personio,
   Recruitee, Workable, Teamtailor, Breezy, BambooHR, JOIN and plain career pages, learned automatically.
-- **Germany pack:** Bundesagentur für Arbeit, StepStone, Arbeitnow, service.bund.de, karriere.nrw, research institutes
-  (Fraunhofer, DLR), universities (TU Berlin, TU Dresden, FAU, TU Braunschweig, Uni Bonn) and the stellenwerk
-  student-job boards of ten university cities.
+- **Germany pack:** Bundesagentur für Arbeit, StepStone, Arbeitnow, GermanTechJobs, service.bund.de, karriere.nrw,
+  research institutes (Fraunhofer, DLR), universities (TU Berlin, TU Dresden, FAU, TU Braunschweig, Uni Bonn), the
+  stellenwerk student-job boards of ten university cities, and employers' own job portals (BeeSite, older
+  SuccessFactors, dSPACE).
 
 Every source can be switched off in Settings. More countries can be added as a country pack:
 [docs/country-packs.md](docs/country-packs.md).
@@ -204,7 +234,7 @@ sends an application you didn't choose.
 ## Status
 
 JobGambit is in **beta**: it works end to end and is used for real applications, but expect rough edges.
-Known limits: the app is in English (documents follow the posting's language); ChatGPT and Google AI support is
+Known limits: the app speaks English and German (documents follow the posting's language); Google AI support is
 untested. There is no server, so mail is checked only while your computer is on (missed checks run as soon as it
 wakes up); for days away from it, also turn on your mail app's own phone notifications for your job-search address.
 
@@ -219,6 +249,9 @@ uv run jobgambit      # opens the app in your browser (JOBGAMBIT_HOME=<folder> k
 uv run pytest
 ```
 
+While working, `tools/check.ps1` (Windows) or `tools/check.sh` runs the lint and every test that needs no browser.
+To restore a backup, quit the app and run `jobgambit restore <backup.zip>`.
+
 The page only opens with its launch code: with `JOBGAMBIT_NO_BROWSER=1`, open `open.html` in the data folder
 instead of typing the address.
 
@@ -232,8 +265,8 @@ instead of typing the address.
 
 Contributions are welcome, especially country packs, CV designs and translations. Read
 [CONTRIBUTING.md](CONTRIBUTING.md) first: it has the rules that keep JobGambit trustworthy (facts only, postings
-are untrusted data, secrets never reach the AI, respect for job sites, no telemetry). Architecture and decisions:
-[docs/design.md](docs/design.md).
+are untrusted data, secrets never reach the AI, respect for job sites, no telemetry). How it is built:
+[docs/architecture.md](docs/architecture.md).
 
 Got a job with JobGambit? Add your story to [HIRED.md](HIRED.md).
 

@@ -32,7 +32,7 @@ def _plist(job="search") -> Path:
 
 
 def _marker(job="search") -> str:
-    return "# jobgambit" + (" mail" if job == "mail" else "") + _suffix(" ")
+    return "# jobgambit" + (f" {job}" if job != "search" else "") + _suffix(" ")
 
 
 def command(job="search") -> list[str]:
@@ -42,6 +42,7 @@ def command(job="search") -> list[str]:
     app = next((p for p in (here / "jobgambit-app.exe", here / "jobgambit-app") if p.is_file()), None)
     exe = str(app) if app else shutil.which("jobgambit-app") or shutil.which("jobgambit")
     pythonw = here / "pythonw.exe"
+    job = job.rstrip("0123456789")
     cmd = [exe, job] if exe else [str(pythonw if pythonw.is_file() else sys.executable), "-m", "jobgambit.app.server", job]
     home = os.environ.get("JOBGAMBIT_HOME")
     return cmd + [str(Path(home).resolve())] if home else cmd  # `search <home>` sets JOBGAMBIT_HOME for the run
@@ -66,12 +67,14 @@ def ensure(search_time: str | None = None, mail_on: bool | None = None):
         from jobgambit.core import profile as pf
         search_time = pf.read("preferences").get("search_time", "") if search_time is None else search_time
         mail_on = mail.configured() if mail_on is None else mail_on
-    want, have = {"search": bool(search_time), "mail": bool(mail_on)}, current()
+    want, have = {"search": search_time, "mail": "09:00" if mail_on else ""}, current()
     for job, on in want.items():
         if on and have.get(job) != line(job):
-            _enable(job, search_time or "09:00")
+            _enable(job, on)
         elif not on and have.get(job):
             _disable(job)
+
+
 
 
 def current() -> dict[str, str]:
@@ -96,6 +99,24 @@ def current() -> dict[str, str]:
     return out
 
 
+def interval_hours(xml: str) -> float:
+    """How often a Windows task repeats, from its XML (<Interval>PT5H</Interval>); 1 when it says nothing."""
+    m = re.search(r"<Interval>PT(?:(\d+)H)?(?:(\d+)M)?</Interval>", xml)
+    return (int(m[1] or 0) + int(m[2] or 0) / 60) if m and (m[1] or m[2]) else 1
+
+
+def mail_hours() -> float:
+    """How often the email check runs (the person may have set it, e.g. every 5 hours); 1 when it can't tell."""
+    if sys.platform != "win32":
+        return 1
+    try:
+        r = subprocess.run(["schtasks", "/Query", "/TN", name("mail"), "/XML"], capture_output=True, text=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return 1
+    return interval_hours(r.stdout) if r.returncode == 0 else 1
+
+
 def from_xml(xml: str) -> str:
     """A Windows task's command line, from `schtasks /Query /XML`."""
     get = lambda tag: html.unescape((re.search(rf"<{tag}>(.*?)</{tag}>", xml, re.S) or [None, ""])[1])
@@ -106,7 +127,7 @@ def _enable(job, at):
     hour, minute = (int(x) for x in at.split(":"))
     cmd = command(job)
     if sys.platform == "win32":
-        every = ["/SC", "DAILY", "/ST", f"{hour:02d}:{minute:02d}"] if job == "search" else ["/SC", "HOURLY", "/MO", "1"]
+        every = ["/SC", "DAILY", "/ST", f"{hour:02d}:{minute:02d}"] if job != "mail" else ["/SC", "HOURLY", "/MO", "1"]
         subprocess.run(["schtasks", "/Create", "/F", "/TN", name(job), *every, "/TR", subprocess.list2cmdline(cmd)],
                        check=True, capture_output=True)
         # schtasks makes a task that never starts on battery and skips a start missed while asleep: a laptop then misses
@@ -117,7 +138,7 @@ def _enable(job, at):
     elif sys.platform == "darwin":
         args = "".join(f"<string>{html.escape(a)}</string>" for a in cmd)
         when = (f"<key>StartCalendarInterval</key><dict><key>Hour</key><integer>{hour}</integer><key>Minute</key>"
-                f"<integer>{minute}</integer></dict>" if job == "search" else "<key>StartInterval</key><integer>3600</integer>")
+                f"<integer>{minute}</integer></dict>" if job != "mail" else "<key>StartInterval</key><integer>3600</integer>")
         plist = _plist(job)
         plist.parent.mkdir(parents=True, exist_ok=True)
         plist.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -129,7 +150,7 @@ def _enable(job, at):
         subprocess.run(["launchctl", "unload", str(plist)], capture_output=True)
         subprocess.run(["launchctl", "load", str(plist)], check=True, capture_output=True)
     else:
-        entry = f"{minute if job == 'search' else 0} {hour if job == 'search' else '*'} * * * {subprocess.list2cmdline(cmd)}  {_marker(job)}"
+        entry = f"{minute if job != 'mail' else 0} {hour if job != 'mail' else '*'} * * * {subprocess.list2cmdline(cmd)}  {_marker(job)}"
         _crontab([l for l in _crontab_lines() if not l.endswith(_marker(job))] + [entry])
 
 

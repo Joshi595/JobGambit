@@ -50,8 +50,11 @@ fi
 
 # 4. The AI the person pays for (each vendor's own installer, only with their OK)
 echo "\nWhich AI plan do you have?\n  1) Claude (Pro or Max)\n  2) ChatGPT (Plus or Pro) - Codex\n  3) Google AI Pro / Ultra - Antigravity\n  4) Already installed / skip"
-printf "Type 1, 2, 3 or 4: "
-read choice < /dev/tty
+choice="$JOBGAMBIT_AI"  # 1-4 answers it without asking (the installer test on CI: nobody is there to type)
+if [ -z "$choice" ]; then
+  printf "Type 1, 2, 3 or 4: "
+  read choice < /dev/tty
+fi
 case "$choice" in
   1) command -v claude >/dev/null || curl -fsSL https://claude.ai/install.sh | bash ;;
   2) if command -v brew >/dev/null; then brew install codex; elif command -v npm >/dev/null; then npm install -g @openai/codex;

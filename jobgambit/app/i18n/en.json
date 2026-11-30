@@ -3,6 +3,7 @@
   "tabs": {
     "setup": "Setup",
     "board": "Board",
+    "coverage": "Coverage",
     "needs": "Needs you",
     "applications": "My applications",
     "practice": "Practice",
@@ -24,6 +25,8 @@
   },
   "unsaved": "You have unsaved changes. Leave anyway?",
   "soon": "Coming soon.",
+  "tab_failed": "This page didn't load.",
+  "retry": "Try again",
   "save": "Save",
   "saved": "Saved.",
   "cancel": "Cancel",
@@ -56,6 +59,8 @@
     "update": "Check for updates",
     "export": "Export profile as JSON Resume",
     "report": "Copy a problem report",
+    "feedback": "Give feedback",
+    "star": "Star on GitHub",
     "report_copied": "Copied. Personal data and saved passwords are removed. Read it, add what happened, and paste it into a new issue on JobGambit's GitHub page.",
     "intro": "Check that everything works, and keep a backup.",
     "loading": "Checking…",
@@ -400,7 +405,28 @@
     "discard_confirm": "Throw this draft away? The job stays on the Board; Apply writes a new one.",
     "discarded": "Draft thrown away.",
     "skip": "Skip",
-    "skipped": "Skipped.",
+    "skipped": "Skipped. Why?",
+    "skip_thanks": "Thanks: noted why.",
+    "parts_hint": "click to see what the score is made of",
+    "title_only": "Title only",
+    "title_only_d": "Judged on its title: its text isn't read yet, so the score can still change.",
+    "no_text": "No text found",
+    "no_text_d": "Its page gave no text to read: judged on its title alone.",
+    "part": {
+      "title": "Title",
+      "experience": "Like your CV",
+      "skills": "Skills",
+      "level": "Level",
+      "unknown": "unknown until the text is read"
+    },
+    "skip_why": {
+      "senior": "Too senior",
+      "language": "Language",
+      "field": "Not my field",
+      "place": "Place",
+      "company": "Company",
+      "other": "Other"
+    },
     "starred_one": "Starred: it's in the Starred list now.",
     "apply": "Apply",
     "search": "Search now",
@@ -441,6 +467,7 @@
       "weak": "Weak match",
       "type": "Other job types",
       "excluded": "Your hidden words or companies",
+      "abroad": "Outside your countries",
       "old": "Posted over 2 months ago",
       "duplicate": "Listed twice",
       "offtopic": "Off-topic"
@@ -474,6 +501,8 @@
     "paused": "draft saved",
     "continue": "Continue",
     "applicants_d": "How many had applied, as LinkedIn's public page says (other job boards don't show it). Few applicants: a good time to apply.",
+    "unconfirmed": "Not confirmed open",
+    "unconfirmed_d": "No check in the last week could confirm it is still open (the site blocks checks or builds the page with scripts). Open it before you apply.",
     "note_ph": "A note for yourself…"
   },
   "sites": {
@@ -558,7 +587,7 @@
     "u_thinking": "Thinking",
     "u_out": "Out",
     "u_cost": "Cost*",
-    "u_note": "Tokens. *What the same calls would cost at API prices; on a Claude plan they count against your usage limits instead (cached tokens count much less).",
+    "u_note": "Tokens. *What the same calls would cost at API prices; on a Claude or ChatGPT plan they count against your usage limits instead (cached tokens count much less).",
     "u": {
       "Tailor": "CV + letter",
       "Review": "Reviewer",
@@ -820,6 +849,8 @@
       "job_types": "Job types",
       "places": "Places",
       "radius_km": "Distance (km)",
+      "board_min_score": "Minimum score",
+      "max_age": "Maximum age (days)",
       "remote": "Remote work",
       "salary": "Salary",
       "start": "Earliest start",
@@ -870,6 +901,11 @@
     "places_d": "Comma-separated. Empty = the whole country.",
     "radius": "Distance",
     "radius_d": "Kilometres around each place.",
+    "min_score": "Minimum score",
+    "min_score_d": "Postings scoring lower go to Less relevant.",
+    "min_score_lower": "Lowering it by 10 would add about {y} postings a week, about {x} of them ones you'd want (from your checks of hidden postings).",
+    "max_age": "Maximum age",
+    "max_age_d": "Days since posting. Older postings go to Less relevant and are never applied to.",
     "remote": "Remote work",
     "remote_d": "Which kinds of workplace to keep.",
     "daily": "Search every day",
@@ -909,7 +945,7 @@
     "style_d": "Your CV instructions, letter instructions and letter length, your own letter and lessons, with AI to help: all in Profile › Writing.",
     "lessons_hint": "Empty until you correct something.",
     "agent": "Which AI",
-    "agent_d": "The AI plan JobGambit uses on this computer. Claude runs with no tools; ChatGPT and Google are in beta and can read files on this computer.",
+    "agent_d": "The AI plan JobGambit uses on this computer. Claude and ChatGPT run with no tools; Google is in beta and can read files on this computer.",
     "not_installed": "not installed",
     "agent_beta": "beta: can read files on this computer",
     "cost": "Cost level",
@@ -1254,6 +1290,86 @@
     "add_hint": "Another question a form asked you…",
     "add": "Add question",
     "remove_q": "Remove the question: {q}"
+  },
+  "coverage": {
+    "intro": "What the search sees, and what it may still miss: by source, search word, career site and employer.",
+    "sources": {
+      "t": "Sources (30 days)",
+      "d": "Only here: postings you went for that no other source found.",
+      "source": "Source",
+      "found": "Found",
+      "board": "On the Board",
+      "went_for": "You went for",
+      "only_here": "Only here",
+      "last": "Last run",
+      "last_n": "{n} found",
+      "broken": "nothing 3 runs in a row"
+    },
+    "queries": {
+      "t": "Search words",
+      "head": "{cut} cut off at the board's limit · {never} never searched yet",
+      "board": "Board",
+      "words": "Words",
+      "never": "Never searched",
+      "recent": "Last 3 days",
+      "cut": "Cut off",
+      "cut_list": "Words cut off at the board's limit",
+      "cut_item": "{board} · {q}: {n} found (looking back {days} days)"
+    },
+    "unsearched": {
+      "t": "What your words don't find",
+      "d": "{share} of the fitting postings from career sites and feeds ({n} of {of}) have none of your titles or search words in their title. The boards, searched with your words, miss jobs like these. Their most common title words:",
+      "none": "No fitting postings from career sites or feeds yet."
+    },
+    "boards": {
+      "t": "Boards against career sites",
+      "head": "The boards also had {share} of the fitting postings career sites listed ({a} to {b}, {n} postings).",
+      "d": "A floor: a posting under a different title on a board isn't counted as the same.",
+      "none": "No fitting career-site postings 3 to 30 days old yet."
+    },
+    "employers": {
+      "t": "Employers",
+      "head": "{working} career sites working · {failing} failing · {empty} empty",
+      "preferred": "Preferred employer",
+      "site": "Career site",
+      "last": "Last scan",
+      "no_site": "none",
+      "without": "{n} companies with a fitting posting have no career site ({waiting} wait for the name check):",
+      "manage": "Settings › Career sites",
+      "universe": "Employer list (robotics companies, start-ups, your preferred ones):"
+    },
+    "reading": {
+      "t": "Reading",
+      "head": "{n} postings judged on their title still wait for their text · {read} texts read yesterday"
+    },
+    "hidden": {
+      "t": "Hidden by the filter (this week)",
+      "head": "The filter hides about {n} postings a week you'd want ({a} to {b}): at most {share} of what you go for.",
+      "none": "Label hidden postings on the Board to measure this.",
+      "group": "Group",
+      "labels": "Good / labelled",
+      "rate": "Good rate",
+      "week": "Wanted / this week"
+    }
+  },
+  "audit": {
+    "title": "Check {n} hidden postings (1 minute)",
+    "title_done": "Hidden postings checked for today",
+    "intro": "Drawn at random from what the filter hid this week. Your answers show how many postings you'd want it still hides.",
+    "good": "Good one",
+    "ok": "Rightly hidden",
+    "unsure": "Not sure",
+    "done": "This week the filter hides about {n} postings you'd want ({a} to {b}).",
+    "thanks": "Thanks. The estimate appears once more groups have answers.",
+    "group": {
+      "excluded": "one of your excluded words",
+      "ai_passed": "AI passed it over",
+      "unread": "judged on its title",
+      "no_text": "no text found",
+      "near": "just under your minimum",
+      "weak": "few skills matched",
+      "offtopic": "off-topic"
+    }
   },
   "alerts": {
     "intro": "Hear about interviews and offers on your phone or in your chat. The links hold access tokens, so they're kept in your computer's password store.",

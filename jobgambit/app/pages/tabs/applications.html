@@ -52,7 +52,7 @@
                 <span x-text="r.role"></span><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-external-link"/></svg>
                 <span class="sr-only" x-text="t('board.new_tab')"></span>
               </a>
-              <span class="job-title" x-show="!r.data.url" x-text="r.role"></span>
+              <button class="job-title linklike" type="button" x-show="!r.data.url" @click="show(r)" x-text="r.role"></button>
               <div class="app-meta">
                 <span x-text="r.company"></span><span aria-hidden="true">·</span><span class="num" x-text="fmtDate(r.date_applied) || '—'"></span>
                 <template x-if="g.s === 'closed'"><span class="num" x-text="'· ' + t('applications.closed_on', {date: fmtDate(closedAt(r))})"></span></template>

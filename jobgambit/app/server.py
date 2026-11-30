@@ -1,7 +1,10 @@
 """The local app: one web server on 127.0.0.1, opened in the person's browser."""
 import json
+import logging
 import os
+import re
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -11,14 +14,14 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from jobgambit.app import apply_api, jobs_api, mail_api, practice_api, settings_api, setup_api
+from jobgambit.app import apply_api, coverage_api, jobs_api, mail_api, practice_api, settings_api, setup_api
 from jobgambit.app.jobs_api import OPEN
-from jobgambit.core import ai, data, system, secrets as vault
+from jobgambit.core import ai, boards, data, queries, rescore, secrets as vault, system
 from jobgambit.core import profile as pf
 
 HERE = Path(__file__).parent
@@ -40,21 +43,41 @@ app.include_router(jobs_api.router)
 app.include_router(settings_api.router)
 app.include_router(mail_api.router)
 app.include_router(practice_api.router)
+app.include_router(coverage_api.router)
+
+
+class AppLog(logging.Handler):
+    """<data>/app.log, the one log (Help's problem report includes it): what failed in the app, its scheduled runs and
+    their side steps, saved secrets blanked. Past 1 MB it becomes app.log.1 (the one before goes) and a new one starts,
+    so the last day's history is never lost. The data folder is looked up for every line."""
+
+    def emit(self, record):
+        try:
+            path = data.home() / "app.log"
+            if path.exists() and path.stat().st_size > 1_000_000:
+                try:
+                    os.replace(path, path.with_name("app.log.1"))
+                except OSError:  # another process is writing it this instant: the next line rotates it
+                    pass
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(vault.redact(self.format(record)) + "\n")
+        except Exception:  # a log that can't be written never stops what it was logging
+            pass
+
+
+LOG = logging.getLogger("jobgambit")
+if not any(isinstance(h, AppLog) for h in LOG.handlers):
+    _handler = AppLog()
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    LOG.addHandler(_handler)
+    LOG.setLevel(logging.INFO)
 
 
 @app.exception_handler(Exception)
 async def unexpected(request: Request, e: Exception):
     """Anything that goes wrong unexpectedly: a message the page can show, and the details in <data>/app.log (which
     Help's problem report includes)."""
-    import traceback
-    try:
-        log = data.home() / "app.log"
-        mode = "w" if log.exists() and log.stat().st_size > 1_000_000 else "a"  # starts over past 1 MB
-        with open(log, mode, encoding="utf-8") as f:
-            f.write(vault.redact(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {request.method} {request.url.path}\n"
-                                f"{''.join(traceback.format_exception(e))}\n"))
-    except OSError:
-        pass
+    LOG.error("%s %s", request.method, request.url.path, exc_info=e)
     return JSONResponse({"detail": f"Something went wrong ({type(e).__name__}: {vault.redact(str(e))[:300]}). Try again; if that happens "
                                    "again, copy a problem report in Help and open an issue with it."}, status_code=500)
 
@@ -76,9 +99,15 @@ CSP = ("default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'u
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")  # unsafe-eval: Alpine's expressions
 
 
+SLOW = 1.0  # seconds: a request that took longer is written to the log (what makes a page slow, measured)
+
+
 @app.middleware("http")
 async def safety_headers(request: Request, call_next):
+    began = time.monotonic()
     r = await call_next(request)
+    if (took := time.monotonic() - began) > SLOW and request.url.path.startswith("/api/"):
+        LOG.info("slow request: %s %s took %.1f s", request.method, request.url.path, took)
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"  # links opened from the app never carry its address (or a ?t= key)
     # the browser asks each time (a cheap "not modified" when nothing changed): after an update it would otherwise keep
@@ -176,8 +205,10 @@ def index(k: str = ""):
 
 @app.get("/api/health")
 def health():
+    from importlib import metadata
     data.db().close()
-    return {"data_folder": str(data.home()), "agents": ai.installed()}
+    return {"data_folder": str(data.home()), "agents": ai.installed(), "version": metadata.version("jobgambit"),
+            "repo": f"https://github.com/{system.REPO}"}  # promote checks the version; Help links to the repo
 
 
 @app.get("/api/counts")
@@ -217,7 +248,11 @@ def ping(n: str = ""):
 
 
 @app.post("/api/quit")
-def quit_app():
+async def quit_app(request: Request):
+    """Quit, but not under a search or another run (one cut off leaves half its work) unless asked: {"force": true}."""
+    force = (await request.json() if await request.body() else {}).get("force")
+    if background_busy() and not force:
+        raise HTTPException(409, "A search or another run is still going. Quit anyway? It stops where it is.")
     if SERVER:
         SERVER.should_exit = True
     return {"ok": True}
@@ -231,8 +266,14 @@ def open_folder():
 
 @app.get("/api/backup")
 def backup():
-    return Response(system.backup(), media_type="application/zip",
-                    headers={"Content-Disposition": 'attachment; filename="jobgambit-backup.zip"'})
+    """Written to a file, then sent from it (a backup built in memory held the whole 1.3 GB at once)."""
+    import tempfile
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+    folder = Path(tempfile.mkdtemp())
+    system.backup(folder / "jobgambit-backup.zip")
+    return FileResponse(folder / "jobgambit-backup.zip", media_type="application/zip", filename="jobgambit-backup.zip",
+                        background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
 
 
 @app.post("/api/update")
@@ -244,24 +285,23 @@ def upkeep(after: str = ""):
     """At app start and after every scheduled run: alerts that didn't arrive go out again, the scheduled tasks are put
     back if missing, a stale email check runs now (after the daily search it also says so: the computer is on, so
     the hourly task should have run), and postings scored by an older formula are scored again (once)."""
-    from jobgambit.core import alerts, mail, scheduler, search
-    for step in (alerts.flush, scheduler.ensure, lambda: mail.watchdog(loud=after == "search"), search.migrate):
+    from jobgambit.core import alerts, mail, scheduler
+    for step in (alerts.flush, scheduler.ensure, lambda: mail.watchdog(loud=after == "search"), rescore.migrate):
         try:
             step()
-        except Exception:
-            pass  # upkeep never stops the app or a run
+        except Exception:  # upkeep never stops the app or a run; the log says what failed
+            LOG.warning("upkeep: %s failed", getattr(step, "__name__", "a step"), exc_info=True)
 
 
 def background_busy() -> bool:
     from jobgambit.core import search
-    busy = search.BUSY.is_set()
+    busy = search.BUSY.is_set() or search.STATUS["running"]  # a re-judge, or a search started here (20 Nov: cut off)
     return busy
 
 
 def watchdog():
     """Stop when no page has pinged for a while: closing the browser tab ends the app, though never in the middle of a
     full re-judge of the stored postings (0.17's first one was cut off that way, 2026-10-31)."""
-    from jobgambit.core import search
     while SERVER and not SERVER.should_exit:
         time.sleep(15)
         if last_ping and time.time() - last_ping > IDLE_EXIT and not background_busy():
@@ -277,21 +317,29 @@ def free_port(start=8790):
 
 
 def source_test(country: str = "", query: str = "nurse"):
-    """Run every source for one country once and print what came back. Nothing is stored."""
+    """Run every source for one country once and print what came back. Nothing is stored. Exits non-zero when a source
+    failed or found nothing (the CI canary goes red then)."""
     from babel import Locale
-    from jobgambit.core import search, sources
     if not country:
         raise SystemExit('usage: jobgambit source-test <country code> "<search words>"')
     cc = country.upper()
     name = Locale("en").territories.get(cc, cc)
     ctx = {"country": cc, "country_name": name.lower(), "location": name, "days": 14, "remote": "any", "place": "", "radius": 50}
-    boards, _, _ = search.pack_sources(cc)
-    for bname, fn in {**sources.global_boards(cc), **boards}.items():
+    pack_boards, _, _ = queries.pack_sources(cc)
+    empty = []
+    for bname, fn in {**boards.global_boards(cc), **pack_boards}.items():
         try:
             rows = fn(query, ctx)
             print(f"{bname:16} {len(rows):4}  " + " | ".join(r["title"][:40] for r in rows[:3]))
         except Exception as e:
+            rows = []
             print(f"{bname:16} FAILED {type(e).__name__}: {str(e)[:120]}")
+        if not rows:
+            empty.append(bname)
+    if empty:
+        raise SystemExit(f"Nothing from: {', '.join(empty)}")
+
+
 
 
 def main():
@@ -302,8 +350,21 @@ def main():
         if sys.argv[2:3]:  # a JOBGAMBIT_HOME's own task passes its folder (scheduler.command)
             os.environ["JOBGAMBIT_HOME"] = sys.argv[2]
         from jobgambit.core import mail, search
-        print(search.run() if sys.argv[1] == "search" else mail.hourly(), mail.sweep())
+        try:  # no console to print to: the log keeps what the run did, and why it failed
+            result = search.run() if sys.argv[1] == "search" else mail.hourly()
+            print(result, mail.sweep())
+            LOG.info("%s run: %s", sys.argv[1], result)
+        except Exception:
+            LOG.exception("%s run failed", sys.argv[1])
+            raise
         upkeep(after=sys.argv[1])
+        return
+    if sys.argv[1:2] == ["restore"]:  # jobgambit restore <backup.zip>: never automatic, never while the app runs
+        if len(sys.argv) < 3:
+            raise SystemExit("usage: jobgambit restore <backup.zip>")
+        if running_port():
+            raise SystemExit("JobGambit is running: quit it first (its window, or Help › Quit), then restore.")
+        print(system.restore(Path(sys.argv[2])))
         return
     if sys.argv[1:2] == ["source-test"]:  # for country-pack authors: jobgambit source-test <country code> "<search words>"
         source_test(*sys.argv[2:4])

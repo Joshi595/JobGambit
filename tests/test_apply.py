@@ -1,7 +1,7 @@
 import pytest
 
 from jobgambit.app import apply_api
-from jobgambit.core import apply, check, posting, render
+from jobgambit.core import ai, apply, check, posting, render
 
 P = {"summaries": {"main": "S"}, "education": [], "languages": [], "skills": {"A": ["x"], "B": ["y", "z"]},
      "experience": [{"id": "e1", "org": "C", "title": "R", "bullets": [{"id": "b1", "text": "one"}, {"id": "b2", "text": "two"},
@@ -654,3 +654,29 @@ def test_stories_feed_the_letter_only_when_there_are_some(monkeypatch):
     part = t.split("Their own stories")[1].split("Their own note")[0]
     assert "at most one detail" in part and "none were missed" in part
     assert apply.STORIES - len(story) < len(part) < apply.STORIES + 300 and part.rstrip().endswith("none were missed after.")
+
+
+def test_only_an_ai_whose_documents_passed_the_blind_comparison_writes(monkeypatch):   # Review focus 5
+    class NotYet(ai.Codex):
+        writes = False
+    monkeypatch.setattr(apply, "agent", lambda: NotYet())
+    with pytest.raises(ai.AIError, match="blind comparison"):
+        apply.writer()
+    for a in (ai.Claude(), ai.Codex()):   # ChatGPT passed the blind comparison on 2026-11-13 (5 ties of 5)
+        monkeypatch.setattr(apply, "agent", lambda a=a: a)
+        assert apply.writer() is a
+
+
+
+
+def test_an_entry_with_no_lines_may_end_a_page_before_a_new_section(tmp_path):   # 25 Nov: a student team, then "Projects"
+    import typst
+    def pdf(next_page):
+        (tmp_path / "t.typ").write_text('#set page(height: 10cm)\n#set text(size: 10pt)\n' + "#lorem(20)\n\n" * 3 +
+                                        '#text(weight: "bold")[Team Member, Vehicle Design]\n#pagebreak()\n' + next_page, encoding="utf-8")
+        out = tmp_path / "t.pdf"
+        out.write_bytes(typst.compile(str(tmp_path / "t.typ")))
+        return out
+    fails = lambda p: [f for f in check.layout(pdf(p))[0] if "separated" in f]
+    assert fails('#text(size: 14pt, weight: "bold")[Projects]\n\n#lorem(30)') == []
+    assert fails("#lorem(30)") != []  # its lines went on to the next page: still caught

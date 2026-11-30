@@ -4,7 +4,8 @@ A board is fn(query, ctx) -> [job(...)], ctx = {country, country_name, location,
 Rules: official APIs and feeds first; respect robots.txt; no bot-protection workarounds; no logins.
 Test without storing anything:  jobgambit source-test <code> "nurse"
 """
-from jobgambit.core.sources import get_json, job  # noqa: F401
+from jobgambit.core.net import get_json  # noqa: F401
+from jobgambit.core.sources import job  # noqa: F401
 
 
 def example_board(query, ctx):

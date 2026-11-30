@@ -7,6 +7,14 @@ concurrency:  # a newer push to the same branch cancels the run still going
   cancel-in-progress: true
 # Actions are pinned to a commit (a tag can be moved to other code); Dependabot proposes updates.
 jobs:
+  quick:  # every push, private repo too (Linux minutes are cheap): the lint, every test without a browser, the leak scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa  # v10.3.1
+      - run: uv sync --locked
+      - run: uvx ruff check
+      - run: uv run pytest -m "not browser" -q  # tests/test_release.py builds a release copy and scans it for leaks
   test:
     # Private repos pay for minutes (macOS x10, Windows x2): there the matrix runs only when started by hand.
     # Public repos run it free on every push.
@@ -21,6 +29,30 @@ jobs:
       - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa  # v10.3.1
       - run: uv sync --locked
       - run: uv run pytest -q
+  install:  # the one-line installers on clean machines: install this checkout as a person would, then the app starts
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}  # as test: free when public
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      JOBGAMBIT_AI: "4"  # skip the AI question
+      JOBGAMBIT_NO_BROWSER: "1"
+      JOBGAMBIT_HOME: ${{ github.workspace }}/home  # its own data folder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - if: runner.os == 'Windows'
+        shell: powershell  # Windows PowerShell 5.1, as people paste it
+        run: $env:JOBGAMBIT_SOURCE = $env:GITHUB_WORKSPACE; .\install.ps1
+      - if: runner.os != 'Windows'
+        run: JOBGAMBIT_SOURCE="$GITHUB_WORKSPACE" sh install.sh
+      - name: installed, and the app started
+        shell: bash
+        run: |
+          "$HOME/.local/bin/uv" tool list | grep "^jobgambit v"
+          for i in $(seq 60); do [ -f "$JOBGAMBIT_HOME/instance.json" ] && exit 0; sleep 2; done
+          echo "The app didn't start within 2 minutes"; ls -la "$JOBGAMBIT_HOME" || true; exit 1
   audit:  # known vulnerabilities in the exact dependency versions in uv.lock
     runs-on: ubuntu-latest
     steps:

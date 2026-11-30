@@ -3,6 +3,7 @@
 Answer runs: the app sends the whole prompt on stdin, the AI gets no tools and must answer
 with JSON matching a pydantic model. The app validates the answer and retries once.
 """
+import copy
 import glob
 import hashlib
 import json
@@ -13,8 +14,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 LIMIT = re.compile(r"usage limit|session limit|weekly limit|hit your \S+ limit|\d+-hour limit|rate.?limit|limit reached|quota|"
@@ -25,12 +28,29 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 PICTURES = frozenset({".png", ".jpg", ".gif", ".webp"})
 
 
+def feed(p, prompt: str):
+    """The prompt into the CLI's stdin from a thread of its own: one that never reads it blocked the caller before any
+    time limit, Stop or pause applied (communicate() writes it first)."""
+    stdin, p.stdin = p.stdin, None  # communicate() would close it at once
+
+    def write():
+        try:
+            stdin.write(prompt)
+            stdin.close()
+        except (OSError, ValueError):  # it ended without reading all of it: its own exit says why
+            pass
+    if stdin:
+        threading.Thread(target=write, daemon=True).start()
+
+
 class AIError(Exception):
     pass
 
 
 class UsageLimit(AIError):
     """The person's plan limit is reached; the queue should wait for the reset."""
+
+
 
 
 class BrowserPaused(AIError):
@@ -89,6 +109,7 @@ class Agent:
     level = "standard"  # economy | standard | premium (Settings -> AI), mapped to a model where the CLI allows it
     answer_env: dict = {}  # extra environment for answer runs
     reads: frozenset = frozenset()  # files it can read itself (a scanned CV), by extension
+    writes = True  # it writes CVs and cover letters
 
     def path(self) -> str | None:
         return find(self.exe)
@@ -116,6 +137,29 @@ class Agent:
         """An answer that is an error report (the call still used the plan)."""
         return ""
 
+    def status(self, stdout: str) -> str:
+        """The "status" of the run's structured answer, for the ledger ('' when it has none)."""
+        answer = result(stdout).get("structured_output")
+        return str(answer.get("status") or "") if isinstance(answer, dict) else ""
+
+    def signed_in(self) -> bool | None:
+        """Whether the AI app is signed in; None: it couldn't tell."""
+        return None
+
+    def ask(self, *args: str, timeout: int = 10):
+        """A short command of the AI app's own (its sign-in status): (exit code, all it printed), or None."""
+        try:
+            r = subprocess.run([self.path(), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               env={**os.environ, **self.account_env()},
+                               timeout=timeout, creationflags=NO_WINDOW)
+        except (OSError, TypeError, subprocess.TimeoutExpired):
+            return None
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+    def account_env(self) -> dict:
+        """Settings the AI app's calls run with besides the person's own environment (Claude: its account)."""
+        return {}
+
 
     def call(self, args: list[str], prompt: str, timeout: int, step: str, key: str, env: dict | None = None, cwd: str | None = None,
              mode: str = "", pause_file: str = "") -> str:
@@ -125,19 +169,19 @@ class Agent:
         try:
             p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                  encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
-                                 env={**os.environ, **env} if env else None, cwd=cwd)
+                                 env={**os.environ, **self.account_env(), **(env or {})}, cwd=cwd)
+            feed(p, prompt)
             try:
-                if not pause_file:
-                    out, stderr = p.communicate(prompt, timeout=timeout)
+                if not pause_file and not BATCH:  # a batch's every call ends at its Stop (below)
+                    out, stderr = p.communicate(timeout=timeout)
                 else:
-                    first, deadline = True, time.monotonic() + timeout
+                    deadline, over_since = time.monotonic() + timeout, None
                     while True:
                         try:
-                            out, stderr = p.communicate(prompt if first else None, timeout=min(1, max(0.01, deadline - time.monotonic())))
+                            out, stderr = p.communicate(timeout=min(1, max(0.01, deadline - time.monotonic())))
                             break
                         except subprocess.TimeoutExpired:
-                            first = False
-                            if os.path.isfile(pause_file):
+                            if pause_file and os.path.isfile(pause_file):
                                 out, err = stop(p), "Browser paused after repeated failures without progress"
                                 raise BrowserPaused(err)
                             if time.monotonic() >= deadline:
@@ -167,9 +211,17 @@ class Agent:
                         system_prompt = f.read()
                 elif "--system-prompt" in args:
                     system_prompt = args[args.index("--system-prompt") + 1]
-            except (OSError, IndexError):
+                elif instructions := next((a.split("=", 1)[1] for a in args if a.startswith("model_instructions_file=")), ""):
+                    with open(json.loads(instructions), encoding="utf-8") as f:  # Codex: our instructions, in a file
+                        system_prompt = f.read()
+            except (OSError, IndexError, ValueError):
                 logging.getLogger(__name__).warning("Could not capture AI system prompt")
             schema_chars = len(args[args.index("--json-schema") + 1]) if "--json-schema" in args else 0
+            if "--output-schema" in args:  # Codex: the schema is a file
+                try:
+                    schema_chars = len(open(args[args.index("--output-schema") + 1], encoding="utf-8").read())
+                except (OSError, IndexError):
+                    pass
             record(step, key, self, out, time.time() - start, err, prompt=prompt, mode=mode,
                    system_prompt=system_prompt, schema_chars=schema_chars)
 
@@ -203,10 +255,21 @@ class Claude(Agent):
     reads = PICTURES | {".pdf"}
 
     def path(self):
-        # ponytail: falls back to the VS Code extension's bundled binary (Joshi's PC); real users install the CLI.
+        # ponytail: falls back to the VS Code extension's bundled binary (a PC with only the extension); most people install the CLI.
         found = super().path() or sorted(glob.glob(os.path.expanduser(
             "~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude*")))
         return found if isinstance(found, str) else (found[-1] if found else None)
+
+
+    def signed_in(self):
+        r = self.ask("auth", "status", timeout=5)
+        try:
+            info = json.loads(r[1]) if r else None
+        except ValueError:
+            return None
+        if not isinstance(info, dict) or "loggedIn" not in info:
+            return None
+        return bool(not r[0] and info["loggedIn"] is True)
 
     def command(self, schema, step="", folder=""):
         # No tools, no MCP, none of the person's own settings, a one-line system prompt (the playbook carries the
@@ -224,6 +287,8 @@ class Claude(Agent):
         out = result(stdout)
         if out.get("is_error"):
             raise problem(self, str(out.get("result")))
+        if "structured_output" not in out:
+            raise AIError(f"{self.label} answered something that isn't the JSON asked for ({str(out.get('result') or out)[:200]}).")
         return out["structured_output"]
 
     def failed(self, stdout):
@@ -405,11 +470,45 @@ def loosen(value, schema: dict, defs: dict | None = None):
 
 
 class Codex(Agent):
-    """Unverified: not installed on the dev machine yet (see docs/spike.md). Codex answers in OpenAI's strict mode,
-    which refuses optional fields and free-form dicts: the schema goes through strict() and the answer through loosen()."""
+    """ChatGPT through the Codex CLI (checked on codex-cli 0.167, 2026-11-12): `codex exec` with the prompt on stdin, no
+    shell, no web search, none of the person's own Codex settings or rules, no session file kept, our one-line
+    instructions in place of Codex's own. Codex answers in OpenAI's strict mode, which refuses optional fields and
+    free-form dicts: the schema goes through strict() and the answer through loosen()."""
     name, exe, label = "codex", "codex", "ChatGPT (Codex)"
     reads = PICTURES  # attached with -i
     ANSWER = "answer.json"  # in the run's folder: the final message alone, whatever else it prints
+    # Codex's own model catalog on 2026-11-12 (~/.codex/models_cache.json). Which one writes CVs and letters is the
+    # person's blind comparison's to decide.
+    MODELS = {"economy": "gpt-6-luna", "standard": "gpt-6.1-terra", "premium": "gpt-6.1-sol"}
+    THINKS = frozenset({"Tailor", "Review", "Revision", "Change", "Fill", "FormCheck", "Submit"})  # medium effort, the rest low
+    OFF = ("shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "view_image", "image_generation", "browser_use",
+           "computer_use", "memories", "goals", "hooks", "tool_suggest", "sleep_tool", "skill_search")
+    LINE = "Answer only with JSON matching the given schema."
+
+    def signed_in(self):
+        r = self.ask("login", "status")  # its words come on stderr
+        if not r:
+            return None
+        said = r[1].lower()
+        if "not logged in" in said or r[0]:
+            return False
+        return True if "logged in" in said else None
+
+    def model(self, level: str = "") -> str:
+        return self.MODELS.get(level or self.level, self.MODELS["standard"])
+
+    def lean(self, step: str, instructions: str, level: str = "") -> list[str]:
+        """What every Codex run gets: locked down, lean, on the level's model. instructions: a file path."""
+        effort = "medium" if step in self.THINKS else "low"
+        return ["--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only",
+                "-m", self.model(level), "-c", f'model_reasoning_effort="{effort}"', "-c", f"model_instructions_file={json.dumps(instructions)}",
+                "-c", "project_doc_max_bytes=0", "-c", 'web_search="disabled"', *[x for f in self.OFF for x in ("--disable", f)]]
+
+    def path(self):
+        # ponytail: the ChatGPT VS Code extension's own copy, for a PC where only the extension is installed
+        found = super().path() or sorted(glob.glob(os.path.expanduser(
+            "~/.vscode/extensions/openai.chatgpt-*/bin/*/" + ("codex.exe" if sys.platform == "win32" else "codex"))))
+        return found if isinstance(found, str) else (found[-1] if found else None)
 
     def command(self, schema, step="", folder=""):
         # One file per schema, named by its content: reused across calls, so files don't pile up. In the data folder,
@@ -417,15 +516,53 @@ class Codex(Agent):
         from jobgambit.core.data import home
         text = json.dumps(schema, sort_keys=True)
         f = home() / "cache" / f"schema-{hashlib.sha1(text.encode()).hexdigest()[:12]}.json"
-        if not f.exists():
+        from jobgambit.core.data import atomic_write
+        if not f.exists():  # whole files: three writers may start at once
             f.parent.mkdir(exist_ok=True)
-            f.write_text(text, encoding="utf-8")
+            atomic_write(f, text)
+        line = home() / "cache" / "codex-answer.md"
+        if not line.exists():
+            atomic_write(line, self.LINE)
         pictures = [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if os.path.splitext(n)[1] in self.reads] if folder else []
         # -i first: it takes several files and would take the prompt's "-" for one
-        return ["exec", *(["-i", ",".join(pictures)] if pictures else []), "--output-schema", str(f), "--sandbox", "read-only",
-                "--skip-git-repo-check", *(["--output-last-message", os.path.join(folder, self.ANSWER)] if folder else []), "-"]
+        return ["exec", *(["-i", ",".join(pictures)] if pictures else []), *self.lean(step, str(line)), "--output-schema", str(f),
+                *(["--output-last-message", os.path.join(folder, self.ANSWER)] if folder else []), "-"]
+
+    def usage(self, stdout):
+        # ponytail: the ledger names the level's model; a sending run is always the standard one. No price: none reported.
+        done = [r.get("usage") or {} for r in lines(stdout) if r.get("type") == "turn.completed"]
+        if not done:
+            return {}
+        n = {k: sum(u.get(k) or 0 for u in done) for k in
+             ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens")}
+        return {"model": self.model(), "input": n["input_tokens"], "cached": n["cached_input_tokens"], "cache_write": n["cache_write_input_tokens"],
+                "fresh": n["input_tokens"] - n["cached_input_tokens"] - n["cache_write_input_tokens"], "output": n["output_tokens"],
+                "thinking": n["reasoning_output_tokens"], "cost_usd": None, "cost_status": "unknown", "usage_status": "complete",
+                "turns": len(done), "api_calls": len(self.steps(stdout))}  # ponytail: one per action, high if Codex batches calls
+
+    def status(self, stdout):
+        """The "status" of the turn's last answer (its agent_message), for the ledger."""
+        said = [r["item"].get("text") or "" for r in lines(stdout)
+                if r.get("type") == "item.completed" and (r.get("item") or {}).get("type") == "agent_message"]
+        try:
+            answer = json.loads(said[-1]) if said else None
+        except ValueError:
+            return ""
+        return str(answer.get("status") or "") if isinstance(answer, dict) else ""
+
+    def failed(self, stdout):
+        """What a turn that failed said (a reconnect notice on the way to a finished turn is no failure)."""
+        rows = lines(stdout)
+        if any(r.get("type") == "turn.completed" for r in rows):
+            return ""
+        said = [str((r.get("error") or {}).get("message") or "") if r.get("type") == "turn.failed" else str(r.get("message") or "")
+                for r in rows if r.get("type") in ("turn.failed", "error")]
+        return next((x for x in reversed(said) if x), "")[:500]
 
     def reply(self, stdout, folder):
+        said = self.failed(stdout)
+        if said:
+            raise problem(self, said)
         try:
             with open(os.path.join(folder, self.ANSWER), encoding="utf-8", errors="replace") as f:
                 return f.read() or stdout
@@ -438,6 +575,7 @@ class Codex(Agent):
             return loosen(out, schema)
         except Exception as e:  # an answer in neither shape
             raise AIError(f"{self.label} gave an answer JobGambit can't read: {e}") from e
+
 
 
 class Antigravity(Agent):
@@ -454,6 +592,8 @@ class Antigravity(Agent):
 AGENTS = {a.name: a for a in (Claude(), Codex(), Antigravity())}
 
 
+
+
 def installed() -> dict[str, bool]:
     return {name: bool(a.path()) for name, a in AGENTS.items()}
 
@@ -465,6 +605,7 @@ def chosen(name: str = "", level: str = "") -> Agent:
         level = pf.read("preferences").get("cost_level", "standard")
     for a in ([AGENTS[name]] if name in AGENTS else []) + list(AGENTS.values()):
         if a.path():
+            a = copy.copy(a)  # its own object: three writers and a forced level never change each other's model
             a.level = level
             return a
     raise AIError("No AI is installed. Open Help to set one up.")
@@ -497,8 +638,8 @@ def tested() -> dict:
 
 
 def remember_test(name: str, ok: bool):
-    from jobgambit.core.data import home
-    (home() / TESTED).write_text(json.dumps({**tested(), name: ok}), encoding="utf-8")
+    from jobgambit.core import data as store
+    store.atomic_write(store.home() / TESTED, json.dumps({**tested(), name: ok}))
 
 
 # ---------------------------------------------------------------- the ledger: every AI call, kept to see where tokens go
@@ -525,6 +666,8 @@ def result(out: str) -> dict:
     return next((r for r in reversed(lines(out)) if r.get("type") in ("result", None)), {})
 
 
+
+
 def record(step, key, agent, out, seconds, error="", prompt="", mode="", outcome="", batch="", system_prompt="", schema_chars=0):
     """agent: the Agent (or its name, then without token numbers); out: the CLI's output; prompt: what was sent.
     The prompt's part sizes come from the last prompts.build() in this thread."""
@@ -536,8 +679,7 @@ def record(step, key, agent, out, seconds, error="", prompt="", mode="", outcome
         real = out and not isinstance(agent, str)
         u, steps = (agent.usage(out), agent.steps(out)) if real else ({}, [])
         error = error or (agent.failed(out) if real else "")
-        answer = result(out).get("structured_output") if real else None
-        outcome = outcome or str((answer or {}).get("status") or "" if isinstance(answer, dict) else "") or ("error" if error else "ok")
+        outcome = outcome or (agent.status(out) if real else "") or ("error" if error else "ok")
         values = {"step": step, "job_key": key, "agent": agent if isinstance(agent, str) else agent.name,
                   "model": u.get("model", ""), **{k: u.get(k, 0) for k in
                   ("input", "fresh", "cache_write", "cached", "output", "thinking", "turns", "api_seconds", "cache_5m", "cache_1h", "api_calls")},
@@ -582,7 +724,8 @@ def write_log(call: int, prompt: str, out: str, system_prompt: str = "") -> str:
             if d.is_dir() and d.name < cutoff:
                 shutil.rmtree(d, ignore_errors=True)
         return f"logs/ai/{day.name}/{call}.jsonl"
-    except Exception:
+    except Exception:  # the ledger row is written without it; a sending run without a log counts as a possible send
+        logging.getLogger(__name__).warning("An AI run's log could not be written", exc_info=True)
         return ""
 
 

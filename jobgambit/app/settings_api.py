@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from jobgambit.app.apply_api import guard
-from jobgambit.core import ai, alerts, mail, prompts, render, scheduler, secrets
+from jobgambit.core import ai, alerts, mail, prompts, render, rescore, scheduler, secrets
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db, home
 from jobgambit.core.profile import Model
@@ -22,7 +22,7 @@ MERGED = {"email", "weights"}  # preferences that merge one level deep
 NOT_ASKABLE = {"email"}  # and setup_*: changed only on their own pages. Secrets are never in preferences.
 # What the person looks for: a change re-judges the stored postings; these also start a search with the new words.
 JUDGED = {"job_types", "side_types", "titles", "keywords", "targets", "places", "radius_km", "remote", "exclude_words", "avoid_companies",
-          "prefer_companies", "weights", "thesis_level", "mandatory_internship"}
+          "prefer_companies", "weights", "thesis_level", "mandatory_internship", "board_min_score", "max_age"}
 SEARCHED = {"job_types", "side_types", "titles", "keywords", "targets", "thesis_level", "mandatory_internship"}
 _refresh = None
 WRITING = {"doc_language", "design", "review_depth", "instructions", "letter_length"}  # what the writing box (Profile › Writing) may change
@@ -31,11 +31,10 @@ WRITING = {"doc_language", "design", "review_depth", "instructions", "letter_len
 def refresh_later(search_too: bool, wait: float = 20):
     """Settings save field by field: wait until the person stops changing things, then one re-judge (and one search)."""
     global _refresh
-    from jobgambit.core import search
     if _refresh:
         _refresh.cancel()
         search_too = search_too or _refresh.args[0]
-    _refresh = threading.Timer(wait, search.refresh, args=(search_too,))
+    _refresh = threading.Timer(wait, rescore.refresh, args=(search_too,))
     _refresh.daemon = True
     _refresh.start()
 
@@ -114,10 +113,10 @@ async def patch_preferences(request: Request):
         pf.Preferences.model_validate(prefs)
     except ValueError as e:
         raise HTTPException(422, str(e))
-    if prefs["search_time"] != old_time:
-        schedule(prefs["search_time"])
     changed = {k for k in body if k in old and old[k] != prefs.get(k)}
     pf.write("preferences", prefs)
+    if prefs["search_time"] != old_time:  # after the write: nothing read above can be overwritten while it runs
+        await guard(schedule, prefs["search_time"])  # schtasks and PowerShell: seconds, off the event loop
     if prefs["setup_done"] and changed & JUDGED:
         refresh_later(bool(changed & SEARCHED))
     if "targets" in body:  # the first target country decides what the thumbnails show
@@ -304,7 +303,7 @@ def ai_usage(days: int = 30):
             " sum(cost_usd) cost_usd, avg(seconds) seconds, sum(usage_status in ('partial','unknown')) incomplete,"
             " sum(cost_status='unknown') unknown_costs, sum(cache_5m) cache_5m, sum(cache_1h) cache_1h,"
             " sum(system_chars) system_chars, sum(user_chars) user_chars, sum(api_calls) api_calls"
-            " from ai_calls where at >= datetime('now', ?)"
+            " from ai_calls where at >= datetime('now', ?) and coalesce(agent, '') not in ('system', 'code')"  # bookkeeping rows use no AI
             " group by step order by sum(input) + sum(output) desc", (since,))]
         app = dict(con.execute(  # applications actually made (not drafts left half-way)
             "select count(distinct job_key) n, sum(input) input, sum(cached) cached, sum(output) output, sum(cost_usd) cost_usd,"
@@ -346,6 +345,10 @@ def open_playbooks():
 async def delete_everything(request: Request):
     if (await request.json()).get("confirm") != "DELETE":
         raise HTTPException(422, "Type DELETE to confirm.")
+    return await guard(wipe)  # minutes of file deletes: off the event loop, the app stays responsive
+
+
+def wipe() -> dict:
     remaining = []
     try:
         scheduler.disable()

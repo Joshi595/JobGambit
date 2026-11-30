@@ -13,7 +13,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 
-from jobgambit.core import mail, secrets, sources
+from jobgambit.core import mail, net, secrets
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db
 
@@ -49,7 +49,7 @@ def telegram(token: str) -> str:
     if not re.fullmatch(r"\d+:[\w-]{20,}", token):
         raise ValueError("That doesn't look like a bot token. It looks like 123456789:AAH… and comes from @BotFather.")
     try:
-        updates = sources.get_json(f"https://api.telegram.org/bot{token}/getUpdates").get("result", [])
+        updates = net.get_json(f"https://api.telegram.org/bot{token}/getUpdates").get("result", [])
     except RuntimeError as e:
         raise ValueError(f"Telegram didn't accept that token ({e}). Copy it again from @BotFather.")
     chats = [c for u in updates for c in [(u.get("message") or u.get("channel_post") or {}).get("chat", {}).get("id")] if c]
@@ -102,6 +102,12 @@ def flush() -> bool:
     """Send what hasn't arrived yet (from the last 3 days). After two failed tries, an important alert also goes to the
     person's own email address. Without any channel there is nothing to send to: the desktop notification was it.
     True when nothing is left waiting."""
+    from jobgambit.core import data
+    with data.locked("alerts", wait=120) as ok:  # two processes flushing at once sent the same rows twice
+        return _flush() if ok else False
+
+
+def _flush() -> bool:
     prefs = pf.Preferences.model_validate(pf.read("preferences"))
     since = (datetime.now() - KEEP_TRYING).isoformat(" ", "seconds")
     with db() as con:

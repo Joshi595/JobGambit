@@ -8,7 +8,8 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from jobgambit.core.sources import get_json, http, job, plain, web
+from jobgambit.core.net import get_json, http, plain, web
+from jobgambit.core.sources import job
 
 AA = {"X-API-Key": "jobboerse-jobsuche", "accept": "application/json"}  # the public client key arbeitsagentur.de itself uses
 
@@ -100,21 +101,53 @@ def bund_rss(query, ctx):
 
 
 def beesite(name, ref, ctx):
-    """milch & zucker search backend (e.g. Mercedes-Benz). ref: https://<tenant>.app.beesite.de ; country 329 = Germany."""
-    out, first = [], 1
-    while first < 3000:
+    """milch & zucker search backend (Mercedes-Benz, Porsche, Daimler Truck). ref: https://<tenant>.app.beesite.de.
+    Its country filter takes each tenant's own ids (Mercedes: 329 = Germany; Porsche and Daimler Truck answered nothing
+    to it), so every posting is read and kept by its country's name (one target country: ctx country_name)."""
+    out, first, want = [], 1, ctx.get("country_name") or ""
+    while first < 4000:
         q = {"LanguageCode": "EN", "SearchParameters": {"FirstItem": first, "CountItem": 100, "Sort": [{"Criterion": "PublicationStartDate", "Direction": "DESC"}],
-             "MatchedObjectDescriptor": ["PositionID", "PositionTitle", "PositionURI", "PositionLocation.CityName", "PublicationStartDate"]},
-             "SearchCriteria": [{"CriterionName": "PositionLocation.Country", "CriterionValue": [329]}]}
+             "MatchedObjectDescriptor": ["PositionID", "PositionTitle", "PositionURI", "PositionLocation.CityName",
+                                         "PositionLocation.CountryName", "PublicationStartDate"]}, "SearchCriteria": []}
         items = get_json(f"{ref.rstrip('/')}/search?data={urllib.parse.quote(json.dumps(q))}").get("SearchResult", {}).get("SearchResultItems") or []
         for d in (i.get("MatchedObjectDescriptor") or {} for i in items):
-            out.append(job(html.unescape(re.sub(r"<[^>]+>", " ", d.get("PositionTitle") or "")), name,
-                           " / ".join(c.get("CityName", "") for c in d.get("PositionLocation") or []), d.get("PositionURI"), "career site",
-                           d.get("PublicationStartDate"), country="DE"))
+            places = [c for c in d.get("PositionLocation") or [] if not want or (c.get("CountryName") or "").lower() == want]
+            if places:
+                out.append(job(html.unescape(re.sub(r"<[^>]+>", " ", d.get("PositionTitle") or "")), name,
+                               " / ".join(f"{c.get('CityName', '')}, {c.get('CountryName', '')}".strip(", ") for c in places),
+                               d.get("PositionURI"), "career site", d.get("PublicationStartDate")))
         first += 100
         if len(items) < 100:
             break
     return out
+
+
+def successfactors_xml(name, ref, ctx):
+    """Older SuccessFactors sites (IAV, EDAG): the public XML feed of every posting. ref "<host>:<company id>"
+    (career5.successfactors.eu:iavgmbh). The feed names no place. Its XML can be broken (EDAG, 24 Nov: a stray character
+    a strict parser refuses), so it is read posting by posting."""
+    host, company = ref.split(":", 1)
+    status, body, _ = http(f"https://{host}/career?company={company}&career_ns=job_listing_summary&resultType=XML")
+    if status != 200:
+        raise RuntimeError(f"HTTP {status}")
+    field = lambda tag, block: (re.search(rf"<{tag}>\s*(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?\s*</{tag}>", block, re.S) or [None, ""])[1].strip()
+    out = []
+    for block in re.findall(r"<Job>(.*?)</Job>", body, re.S):
+        title, rid = html.unescape(field("JobTitle", block)), field("ReqId", block)
+        if title and rid.isdigit():
+            out.append(job(title, name, "", f"https://{host}/career?company={company}&career_job_req_id={rid}&career_ns=job_listing",
+                           "career site", desc=plain(field("Job-Description", block))))
+    return out
+
+
+def dspace(name, ref, ctx):
+    """dSPACE's own job finder: every posting sits in the page's results-data (title, place, link). ref: the page."""
+    status, body, _ = http(ref)
+    found = re.search(r":results-data='(.*?)'\s", body or "", re.S)
+    if status != 200 or not found:
+        raise RuntimeError(f"HTTP {status}" if status != 200 else "no job list in the page")
+    return [job(r["title"], name, r.get("location") or "", urllib.parse.urljoin(ref, r["href"]), "career site")
+            for r in json.loads(html.unescape(found[1])) if r.get("title") and r.get("href")]
 
 
 def karriere_nrw(name, ref, ctx):
@@ -161,9 +194,24 @@ def aa_text(url):
     return status, "\n\n".join(x for x in (d.get("stellenangebotsTitel"), d.get("stellenangebotsBeschreibung")) if x)
 
 
+def germantechjobs(query, ctx):
+    """GermanTechJobs' feed: about 1,300 German tech postings, each with its requirements, tasks and technologies. The
+    feed names no place (the site lists German jobs only) and no posting date: its pubDate is when the feed was built
+    (21 Nov: all 1,342 within seconds), so a posting ages from the day JobGambit first saw it."""
+    status, body, _ = http("https://germantechjobs.de/rss")
+    if status != 200:
+        raise RuntimeError(f"HTTP {status}")
+    out = []
+    for i in ET.fromstring(body.encode()).iter("item"):
+        m = re.match(r"(.+?) @ (.+?)(?: \[[^\]]*\])?$", (i.findtext("title") or "").strip())  # "<role> @ <company> [salary]"
+        if m and i.findtext("link"):
+            out.append(job(m[1], m[2], "Germany", i.findtext("link").split("?")[0], "germantechjobs", "", desc=i.findtext("description") or ""))
+    return out
+
+
 BOARDS = {"arbeitsagentur": arbeitsagentur, "arbeitsagentur research": aa_research, "stepstone": stepstone,
-          "arbeitnow": arbeitnow, "service.bund.de": bund_rss}
-SCANNERS = {"beesite": beesite, "karriere_nrw": karriere_nrw}
-FEEDS = {"arbeitnow", "service.bund.de", "arbeitsagentur research"}  # ignore the query: called once per run, not per search term
+          "arbeitnow": arbeitnow, "service.bund.de": bund_rss, "germantechjobs": germantechjobs}
+SCANNERS = {"beesite": beesite, "karriere_nrw": karriere_nrw, "successfactors_xml": successfactors_xml, "dspace": dspace}
+FEEDS = {"arbeitnow", "service.bund.de", "arbeitsagentur research", "germantechjobs"}  # ignore the query: once per run, not per search term
 FEED_DAYS = {"arbeitsagentur research": 30}  # how far back a feed looks (others: 3 days)
 DESCRIBE = {r"arbeitsagentur\.de/jobsuche/jobdetail/": aa_text}  # a posting's text when its page is built by JavaScript

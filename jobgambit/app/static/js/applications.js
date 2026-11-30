@@ -82,10 +82,13 @@ document.addEventListener("alpine:init", () => {
       catch (e) { Alpine.store("toast").show(e.message, "bad"); }
       this.busy = false;
     },
-    async sendFollowUp(r) {
-      try { await api(`/api/applications/${r.id}/send`, { json: this.drafts[r.id] }); delete this.drafts[r.id];
+    async sendFollowUp(r, confirm_new = false) {
+      try { await api(`/api/applications/${r.id}/send`, { json: { ...this.drafts[r.id], confirm_new } }); delete this.drafts[r.id];
             r.follow_up = new Date().toISOString().slice(0, 10); Alpine.store("toast").show(t("applications.sent")); }
-      catch (e) { Alpine.store("toast").show(e.message, "bad"); }
+      catch (e) {  // an address none of this application's mails or its posting showed: only with a yes
+        if (e.status === 409 && !confirm_new && confirm(e.message)) return this.sendFollowUp(r, true);
+        Alpine.store("toast").show(e.message, "bad");
+      }
     },
     async copy(text) { await navigator.clipboard.writeText(text); Alpine.store("toast").show(t("applications.copied")); },
     prepare(r) { this.$refs.drawer.close(); Alpine.store("app").practiceApp = String(r.id); Alpine.store("app").show("practice"); },

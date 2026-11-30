@@ -113,6 +113,16 @@
               <input id="s-radius" type="number" min="0" max="500" inputmode="numeric" x-model.number="p.radius_km" @change="save('radius_km')">
             </div>
             <div class="set">
+              <label for="s-min-score"><span class="set-t" x-text="t('settings.min_score')"></span><span class="set-d" x-text="t('settings.min_score_d')"></span>
+                <span class="set-d" x-data="{ near: null }" x-init="api('/api/audit/report').then(r => near = r.groups.near).catch(() => {})"
+                      x-show="near && near.good + near.ok >= 20" x-text="near && t('settings.min_score_lower', {y: near.rows, x: Math.round(near.hidden ?? 0)})"></span></label>
+              <input id="s-min-score" type="number" min="0" max="100" inputmode="numeric" x-model.number="p.board_min_score" @change="save('board_min_score')">
+            </div>
+            <div class="set">
+              <label for="s-max-age"><span class="set-t" x-text="t('settings.max_age')"></span><span class="set-d" x-text="t('settings.max_age_d')"></span></label>
+              <input id="s-max-age" type="number" min="7" max="365" inputmode="numeric" x-model.number="p.max_age" @change="save('max_age')">
+            </div>
+            <div class="set">
               <label for="s-remote"><span class="set-t" x-text="t('settings.remote')"></span><span class="set-d" x-text="t('settings.remote_d')"></span></label>
               <select id="s-remote" x-model="p.remote" @change="save('remote')">
                 <template x-for="r in ['any', 'remote', 'hybrid', 'onsite']" :key="r"><option :value="r" :selected="r === p.remote" x-text="t('setup.remote_' + r)"></option></template>
@@ -211,7 +221,7 @@
                 <select id="s-agent" class="auto" x-model="p.agent" @change="save('agent'); aiTest = ''">
                   <template x-for="[name, ok] in Object.entries(st.agents)" :key="name">
                     <option :value="name" :selected="name === p.agent" :disabled="!ok"
-                            x-text="name + (!ok ? ' (' + t('settings.not_installed') + ')' : name === 'claude' ? '' : ' (' + t('settings.agent_beta') + ')')"></option></template>
+                            x-text="name + (!ok ? ' (' + t('settings.not_installed') + ')' : name !== 'antigravity' ? '' : ' (' + t('settings.agent_beta') + ')')"></option></template>
                 </select>
                 <button class="btn" :disabled="aiTest === t('settings.testing')" @click="testAI()" x-text="t('settings.test_ai')"></button>
               </div>

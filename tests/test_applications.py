@@ -2,6 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from jobgambit.core import boards
 from jobgambit.core.data import db
 
 
@@ -16,10 +17,9 @@ def test_the_apply_page_asks_how_many_applied_once_a_day(client, monkeypatch):
     """One request when the Apply page opens a LinkedIn posting; the answer is kept for a day; LinkedIn switched off in
     Settings: never asked."""
     from datetime import date
-    from jobgambit.core import sources
     from jobgambit.core import profile as pf
     asked = []
-    monkeypatch.setattr(sources, "applicants",
+    monkeypatch.setattr(boards, "applicants",
                         lambda url: asked.append(url) or {"n": 39, "text": "39 applicants", "at": date.today().isoformat()})
     with db() as con:
         con.execute("insert into jobs(key, title, url, status, data) values ('k', 'Nurse', 'https://www.linkedin.com/jobs/view/123456', 'new', '{}')")
@@ -32,6 +32,42 @@ def test_the_apply_page_asks_how_many_applied_once_a_day(client, monkeypatch):
     with db() as con:
         con.execute("update jobs set data='{}' where key='k'")
     assert client.post("/api/jobs/k/applicants").json()["applicants"] is None and len(asked) == 1
+
+
+def test_a_follow_up_to_an_unknown_address_needs_a_yes(client, monkeypatch, tmp_path):
+    """A follow-up goes to an address the application's mails or its posting showed; any other needs the person's yes
+    (the page asks first), so a wrong or injected address is never written to by itself."""
+    import json
+    from jobgambit.core import mail
+    sent = []
+    monkeypatch.setattr(mail, "configured", lambda: True)
+    monkeypatch.setattr(mail, "send", lambda to, subject, body: sent.append(to) or "sent")
+    (tmp_path / "applications" / "acme").mkdir(parents=True)
+    (tmp_path / "applications" / "acme" / "posting.md").write_text("Questions: jobs@acme.example", encoding="utf-8")
+    with db() as con:
+        con.execute("insert into applications(id, company, role, status, folder, data) values (1, 'Acme', 'Engineer', 'applied', 'acme', ?)",
+                    (json.dumps({"replies": [{"from": "Ana Meier <ana.meier@acme.example>", "subject": "Hi"}]}),))
+    say = {"subject": "Following up", "body": "Hello"}
+    assert client.post("/api/applications/1/send", json={**say, "to": "jobs@acme.example"}).status_code == 200
+    assert client.post("/api/applications/1/send", json={**say, "to": "ANA.MEIER@acme.example"}).status_code == 200
+    refused = client.post("/api/applications/1/send", json={**say, "to": "someone@elsewhere.example"})
+    assert refused.status_code == 409 and sent == ["jobs@acme.example", "ANA.MEIER@acme.example"]
+    assert client.post("/api/applications/1/send", json={**say, "to": "someone@elsewhere.example", "confirm_new": True}).status_code == 200
+    assert sent[-1] == "someone@elsewhere.example"
+
+
+def test_a_skip_can_say_why(client):
+    """A skip stores no reason, so the score could never learn from it: one click on the toast now says why (never
+    required)."""
+    import json
+    with db() as con:
+        con.execute("insert into jobs(key, title, status, data) values ('k', 'Nurse', 'new', '{}')")
+    assert client.put("/api/jobs/k/status", json={"status": "skipped"}).json() == {"ok": True}
+    assert client.put("/api/jobs/k/status", json={"status": "skipped", "reason": "nonsense"}).status_code == 422
+    client.put("/api/jobs/k/status", json={"status": "skipped", "reason": "language"})
+    with db() as con:
+        status, data = con.execute("select status, data from jobs where key='k'").fetchone()
+    assert status == "skipped" and json.loads(data)["skip"]["reason"] == "language"
 
 
 def test_the_drawer_shows_the_posting_it_was_written_for(client, tmp_path):

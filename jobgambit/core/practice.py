@@ -8,9 +8,9 @@ import json
 import re
 from datetime import datetime
 
-from jobgambit.core import ai, apply, prompts, sources
+from jobgambit.core import ai, apply, net, prompts
 from jobgambit.core import profile as pf
-from jobgambit.core.data import db, home
+from jobgambit.core.data import atomic_write, db, home
 from jobgambit.core.profile import Field, Model
 
 
@@ -97,7 +97,7 @@ def generate(app_id: int | None) -> list[dict]:
     out = ai.answer(prompts.build("interview", application=sent, facts=apply.factsheet(pf.profile().model_dump())[:8000],
                                   posting=apply.untrusted(posting)), Questions, apply.agent(), timeout=600)
     items = [q.model_dump() for q in out.questions]
-    (base / "questions.json").write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_write(base / "questions.json", json.dumps(items, ensure_ascii=False, indent=1))
     return items
 
 
@@ -134,7 +134,7 @@ def brief(app_id: int, refresh: bool = False) -> dict:
     p = pf.profile().model_dump()
     ids = set(apply.bullets(p)) | set(apply.entries(p))
     out["stories"] = [s for s in out["stories"] if s["facts"] and all(f.strip("[] ") in ids for f in s["facts"])]
-    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_write(path, json.dumps(out, ensure_ascii=False, indent=1))
     return out
 
 
@@ -145,7 +145,7 @@ def defend(app_id: int, refresh: bool = False) -> list[dict]:
         return json.loads(path.read_text(encoding="utf-8"))
     out = ai.answer(prompts.build("defend", **_context(app_id)), Questions, apply.agent(), timeout=600)
     items = [{**q.model_dump(), "kind": "defend"} for q in out.questions]
-    path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_write(path, json.dumps(items, ensure_ascii=False, indent=1))
     return items
 
 
@@ -159,7 +159,7 @@ def prep(app_id: int) -> dict:
     with db() as con:
         row = con.execute("select status, data from applications where id=?", (app_id,)).fetchone()
         bodies = [r[0] or "" for r in con.execute("select body from mail_items where app_id=? order by date desc", (app_id,))]
-    link = next((sources.web(m[0]) for b in bodies for m in [MEETING.search(b)] if m), "")
+    link = next((net.web(m[0]) for b in bodies for m in [MEETING.search(b)] if m), "")
     base = folder(app_id)
     return {"status": row["status"] if row else "", "interview_at": json.loads((row and row["data"]) or "{}").get("interview_at", ""),
             "link": link, "sent": sent(app_id),

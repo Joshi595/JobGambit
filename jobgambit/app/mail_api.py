@@ -1,7 +1,7 @@
 """Routes for email: connect, check replies, follow-ups."""
+import email.utils
 import json
 import re
-import threading
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Request
@@ -37,7 +37,7 @@ async def put_email(request: Request):
         secrets.put("email_password", b["password"])
     from jobgambit.core import scheduler
     try:
-        scheduler.ensure()  # connected: the hourly check starts now, with or without a daily search
+        await guard(scheduler.ensure)  # connected: the hourly check starts now, with or without a daily search
     except Exception:
         pass  # Settings › Email's test and the app start try again
     return {"ok": True}
@@ -161,13 +161,34 @@ async def followup(app_id: int):
     return {**out.model_dump(), "to": emails[0] if emails else ""}
 
 
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+
+def known_addresses(app) -> set[str]:
+    """The addresses a follow-up may go to without asking: the senders of this application's mails and the ones in its
+    posting (lower case)."""
+    data = json.loads(app["data"] or "{}")
+    found = {email.utils.parseaddr(r.get("from", ""))[1] for r in data.get("replies", [])}
+    posting = home() / "applications" / (app["folder"] or "") / "posting.md"
+    if app["folder"] and posting.is_file():
+        found |= set(EMAIL.findall(posting.read_text(encoding="utf-8")))
+    return {a.lower().rstrip(".") for a in found if a}
+
+
 @router.post("/applications/{app_id}/send")
 async def send_followup(app_id: int, request: Request):
     b = await request.json()
     if not mail.configured():
         raise HTTPException(422, "Connect your email in Settings first, or copy the text into your own email.")
+    with db() as con:
+        app = con.execute("select folder, data from applications where id=?", (app_id,)).fetchone()
+    if not app:
+        raise HTTPException(404)
+    if str(b.get("to", "")).strip().lower() not in known_addresses(app) and not b.get("confirm_new"):
+        raise HTTPException(409, "This address isn't in this application's emails or its posting. Send to it anyway?")
     result = await guard(mail.send, b["to"], b["subject"], b["body"])
     with db() as con:
+        con.execute("begin immediate")  # the mail check may record a reply meanwhile: append to what is stored now
         row = con.execute("select data from applications where id=?", (app_id,)).fetchone()
         data = json.loads(row["data"] or "{}")
         data.setdefault("followups", []).append({"date": date.today().isoformat(), "to": b["to"], "subject": b["subject"]})

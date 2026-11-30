@@ -2,7 +2,8 @@
 import json
 from datetime import date, timedelta
 
-from jobgambit.core import ai, score, search, skillmap, sources
+from jobgambit.core import net
+from jobgambit.core import ai, enrich, lines, places, rescore, score, search, second_look, skillmap, sources, store
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db
 
@@ -101,7 +102,7 @@ def test_asking_for_three_things_they_have_beats_ten_that_include_them():
 
 
 def test_a_missing_nice_to_have_counts_half():
-    assert score.units("Your profile\nC++\nNice to have\nRust\nExperience with ROS is a plus") == \
+    assert lines.units("Your profile\nC++\nNice to have\nRust\nExperience with ROS is a plus") == \
         [(1.0, "C++"), (0.5, "Rust"), (0.5, "Experience with ROS is a plus")]
     pf.write("skill_map", {"concepts": [concept("rust", "Rust")]})  # a skill map: Rust is one, and the CV doesn't name it
     nice, _ = judge("Your profile\nC++\nMPC\nNice to have\nRust")
@@ -116,17 +117,17 @@ def test_the_reason_counts_only_lines_that_name_a_skill():
 
 def test_headings_with_a_full_stop_are_headings_when_the_posting_writes_them_so():
     text = "Warum PCO?\nWir sind ein Team.\nDeine Aufgaben.\nBuild robots\nDein Profil.\nC++\nDu bringst Erfahrung mit."
-    assert score.units(text) == [(1.0, "C++"), (1.0, "Du bringst Erfahrung mit."), (0.5, "Build robots")]
-    assert score.units("Dein Profil\nC++\nDu bringst Erfahrung mit.") == [(1.0, "C++"), (1.0, "Du bringst Erfahrung mit.")]
+    assert lines.units(text) == [(1.0, "C++"), (1.0, "Du bringst Erfahrung mit."), (0.5, "Build robots")]
+    assert lines.units("Dein Profil\nC++\nDu bringst Erfahrung mit.") == [(1.0, "C++"), (1.0, "Du bringst Erfahrung mit.")]
     nice = "Deine Aufgaben.\nBuild robots\nDein Profil.\nC++\nKenntnisse in Docker sind von Vorteil.\nPython"
-    assert score.units(nice) == [(1.0, "C++"), (1.0, "Python"), (0.5, "Build robots"), (0.5, "Kenntnisse in Docker sind von Vorteil.")]
+    assert lines.units(nice) == [(1.0, "C++"), (1.0, "Python"), (0.5, "Build robots"), (0.5, "Kenntnisse in Docker sind von Vorteil.")]
 
 
 def test_benefits_and_the_company_story_are_left_out():
-    assert score.units("We are Acme, Python everywhere.\nYour tasks\nBuild robots\nWhat we offer\nFree Python courses") == [(0.5, "Build robots")]
+    assert lines.units("We are Acme, Python everywhere.\nYour tasks\nBuild robots\nWhat we offer\nFree Python courses") == [(0.5, "Build robots")]
     plain, _ = judge(FIT)
     assert judge(FIT + "\nBenefits\nJava training\nKubernetes days")[0]["score"] == plain["score"]
-    assert score.units("Strong communication skills\nFluent German\nC++") == [(0.8, "Strong communication skills"), (0.8, "Fluent German"), (0.8, "C++")]
+    assert lines.units("Strong communication skills\nFluent German\nC++") == [(0.8, "Strong communication skills"), (0.8, "Fluent German"), (0.8, "C++")]
     assert judge("Strong communication skills\nFluent English\nC++")[0]["score"] == judge("C++")[0]["score"]  # soft skills: left out
 
 
@@ -179,7 +180,7 @@ def test_rank_keeps_the_score_and_adds_a_badge(monkeypatch):
                     "'https://x/k', 'new', 42, 'meets 2 of 3 requirements', '{}')")
     monkeypatch.setattr(ai, "answer", lambda prompt, model, agent, timeout=600, key="", files=None: model(ranking=[{"key": "k", "score": 91, "why": "close  fit"}]))
     monkeypatch.setattr(ai, "chosen", lambda *a, **k: None)
-    assert search.rank() == 1
+    assert second_look.rank() == 1
     row = jobs_api.board()[0]
     assert row["score"] == 42 and row["why"] == "meets 2 of 3 requirements" and row["ai"] == {"score": 91, "why": "close fit"}
 
@@ -192,6 +193,33 @@ def test_ghost_postings_go_under_less_relevant():
     assert judge(FIT, posted=(date.today() - timedelta(days=3)).isoformat())[1] is False
 
 
+def test_the_persons_board_limits_score_and_age():
+    fifty = (date.today() - timedelta(days=50)).isoformat()
+    assert judge(FIT, posted=fifty)[1] == "old"  # 45 days by default
+    assert judge(FIT, score.Matcher({**PREFS, "max_age": 60}, PROFILE), posted=fifty)[1] is False
+    assert judge(FIT, score.Matcher({**PREFS, "board_min_score": 100}, PROFILE))[1] == "weak"  # below their minimum
+    assert judge(FIT, score.Matcher({**PREFS, "board_min_score": 0}, PROFILE))[1] is False
+    pf.write("preferences", {**PREFS, "max_age": 10})  # fresh() follows the same setting
+    assert not score.fresh({"posted": (date.today() - timedelta(days=20)).isoformat()})
+
+
+def test_hard_reasons_match_assess():
+    """The reasons no score can change (expired, excluded, abroad, wrong type, too old) are known before any vector: one
+    function decides them, and assess says the same."""
+    m = score.Matcher({**PREFS, "exclude_words": ["Sales"], "avoid_companies": ["Evil"]}, PROFILE)
+    gone = (date.today() - timedelta(days=10)).strftime("%d.%m.%Y")
+    for job, desc, reason in (({}, FIT, ""), ({"location": "Paris, France"}, FIT, "abroad"),
+                              ({"title": "Sales Robotics Engineer"}, FIT, "excluded"), ({"company": "Evil GmbH"}, FIT, "excluded"),
+                              ({"title": "Werkstudent Robotics Engineer"}, FIT, "type"),
+                              ({"posted": (date.today() - timedelta(days=200)).isoformat()}, FIT, "old"),
+                              ({}, f"Application deadline: {gone}\n{FIT}", "expired")):
+        assert m.hard({**JOB, **job}, desc) == reason, job
+        said = judge(desc, m, **job)[1]
+        assert said == reason if reason else said not in score.HARD, job
+
+
+
+
 def test_one_posting_at_several_names_of_one_employer_shows_once():
     m = score.Matcher(PREFS, PROFILE)
     vw = [sources.job("Robotics Engineer (m/w/d)", c, "Wolfsburg", f"https://x/{i}", "linkedin", desc=FIT)
@@ -200,31 +228,26 @@ def test_one_posting_at_several_names_of_one_employer_shows_once():
               for name, city in (("FERCHAU Berlin", "Berlin"), ("FERCHAU Engineering Hamburg", "Hamburg"))]  # one firm, two cities: two jobs
     unis = [sources.job("Robotics Engineer", name, "München", f"https://u/{i}", "indeed", desc=FIT)
             for i, name in enumerate(["TU München", "Hochschule München"])]  # two employers in one city: two jobs
-    assert search.store(vw + agency + unis, m) == (5, 0)
+    assert store.store(vw + agency + unis, m) == (5, 0)
     with db() as con:  # stored before this rule: the next rescore shows the best one only
         con.execute("insert into jobs(key, title, company, location, url, status, first_seen, why, data) values ('vw2', 'Robotics Engineer',"
                     " 'Volkswagen AG', 'Wolfsburg', 'https://x/9', 'new', ?, '', '{}')", (date.today().isoformat(),))
     pf.write("preferences", PREFS)
     pf.write("profile", PROFILE)
-    search.rescore()
+    rescore.rescore()
     with db() as con:
         got = {r["company"]: (r["status"], r["why"][:11]) for r in con.execute("select company, status, why from jobs where company like 'Volks%'")}
     assert sorted(s for s, _ in got.values()) == ["filtered", "new"] and got["Volkswagen AG"] == ("filtered", "[duplicate]")
 
 
 def test_another_process_migrating_is_left_alone_and_a_dead_ones_lock_is_taken(monkeypatch):
-    from jobgambit.core.data import home
+    from jobgambit.core import data
     runs = []
-    monkeypatch.setattr(search, "_rescore", lambda: runs.append(search.BUSY.is_set()) or 0)
-    state = search.load_state()
-    state["score_version"] = score.VERSION - 1
-    search.save_state(state)
-    lock = home() / "jobs" / "migrate.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.write_text(str(__import__("os").getpid()), encoding="utf-8")  # a living process holds it
-    assert search.migrate() == 0 and runs == [] and lock.exists()
-    lock.write_text("999999", encoding="utf-8")  # one that ended
-    assert search.migrate() == 0 and runs == [True] and not lock.exists() and not search.BUSY.is_set()
+    monkeypatch.setattr(rescore, "_rescore", lambda: runs.append(search.BUSY.is_set()) or 0)
+    search.patch_state(score_version=score.VERSION - 1)
+    with data.locked("rescore"):  # another process is on it
+        assert rescore.migrate() == 0 and runs == []
+    assert rescore.migrate() == 0 and runs == [True] and not search.BUSY.is_set()  # it ended: taken
     assert search.load_state()["score_version"] == score.VERSION
 
 
@@ -232,11 +255,11 @@ def test_two_migrations_at_once_judge_everything_once(monkeypatch):
     import threading
     import time
     runs = []
-    monkeypatch.setattr(search, "_rescore", lambda: runs.append(1) or time.sleep(0.2) or 0)
+    monkeypatch.setattr(rescore, "_rescore", lambda: runs.append(1) or time.sleep(0.2) or 0)
     state = search.load_state()
     state["score_version"] = score.VERSION - 1
     search.save_state(state)
-    threads = [threading.Thread(target=search.migrate) for _ in range(2)]
+    threads = [threading.Thread(target=rescore.migrate) for _ in range(2)]
     for t in threads:
         t.start()
     for t in threads:
@@ -251,11 +274,11 @@ def test_every_open_posting_is_checked_weekly(monkeypatch):
                         [(f"k{i}", f"https://acme.example/{i}", week_ago, json.dumps({"checked": week_ago if i < 50 else date.today().isoformat()}))
                          for i in range(60)])
     asked = []
-    monkeypatch.setattr(sources, "http", lambda url, timeout=20: asked.append(url) or (404, "", url))
+    monkeypatch.setattr(net, "http", lambda url, timeout=20: asked.append(url) or (404, "", url))
     for i in range(60):
         (pf.folder().parent / "jobs" / "desc").mkdir(parents=True, exist_ok=True)
         (pf.folder().parent / "jobs" / "desc" / f"k{i}.txt").write_text(FIT, encoding="utf-8")
-    search.enrich(score.Matcher(PREFS, PROFILE))
+    enrich.enrich(score.Matcher(PREFS, PROFILE))
     with db() as con:
         expired = con.execute("select count(*) from jobs where status='expired'").fetchone()[0]
     assert len(asked) == 50 and expired == 50  # every one not checked for a week, not 40 a run; the others wait
@@ -263,7 +286,7 @@ def test_every_open_posting_is_checked_weekly(monkeypatch):
 
 def test_working_student_and_student_team_months_count_half():
     p = {"experience": [{"title": "AI Engineer (Working Student)", "start": "2024-01", "end": "2025-12"},
-                        {"title": "Team Member", "org": "SAE Baja (University Team)", "start": "2019-01", "end": "2019-12"},
+                        {"title": "Team Member", "org": "Formula Student (University Team)", "start": "2019-01", "end": "2019-12"},
                         {"title": "Engineer", "start": "2025-07", "end": "2025-12"}]}  # overlaps a half month: full
     assert score.experience_years(p) == (18 * 0.5 + 6 + 12 * 0.5) / 12
 
@@ -295,6 +318,76 @@ def test_the_skill_map_chips(monkeypatch):
 
 def test_a_new_formula_judges_the_stored_postings_once(monkeypatch):
     calls = []
-    monkeypatch.setattr(search, "_rescore", lambda: calls.append(1) or 7)
-    assert search.migrate() == 7 and search.load_state()["score_version"] == score.VERSION
-    assert search.migrate() == 0 and calls == [1]
+    monkeypatch.setattr(rescore, "_rescore", lambda: calls.append(1) or 7)
+    assert rescore.migrate() == 7 and search.load_state()["score_version"] == score.VERSION
+    assert rescore.migrate() == 0 and calls == [1]
+
+
+def test_a_running_search_keeps_the_app_alive(monkeypatch):   # 20 Nov: a search started with no tab open was cut off
+    from jobgambit.app import server
+    monkeypatch.setitem(search.STATUS, "running", True)
+    assert server.background_busy()
+
+
+def test_an_exclude_word_spares_a_title_that_also_names_a_wanted_type():
+    """"Postdoc" is excluded (the person has no PhD), but "PhD & Postdoc Positions in …" is a PhD posting too."""
+    m = score.Matcher({**PREFS, "job_types": ["full_time", "phd", "student"], "exclude_words": ["Postdoc", "Sales"]}, PROFILE)
+    off = lambda title: judge(FIT, m, title=title)[1]
+    assert off("PhD & Postdoc Positions in Robotics") != "excluded"
+    assert off("Postdoc in Robotics") == "excluded" and off("Werkstudent Sales Robotics") == "excluded"
+
+
+def test_years_asked_reads_ranges_and_number_words():
+    """"4-6 years" asks 4, not 6 (norm() made it "4 6 years"); "fünf Jahre" asks 5 (number words were missed)."""
+    young = {**PROFILE, "experience": []}
+    asked = lambda text: next((w for w in judge(FIT + "\n" + text, score.Matcher(PREFS, young))[0]["why"].split(" · ") if "years" in w), "")
+    assert asked("4-6 years of experience in robotics") == "⚠ asks 4+ years"
+    assert asked("mindestens fünf Jahre Berufserfahrung") == "⚠ asks 5+ years"
+    assert asked("three years of professional experience") == "⚠ asks 3+ years"
+
+
+def test_assess_says_what_the_score_is_made_of():
+    """One number answered three questions (field, skills, level): the parts are kept so the Board can show them."""
+    m = score.Matcher(PREFS, PROFILE)
+    text = "Your profile\nC++ and Linux (Ubuntu) every day\nMATLAB/Simulink for control\n"
+    fields, _ = m.assess({"title": "Robotics Engineer", "company": "Acme", "location": ""}, text)
+    p = fields["parts"]
+    assert p["title"] == 100 and p["skills"] is not None and p["skills"] > 50 and p["level"] == 100 and p["evidence"] == "text"
+    assert fields["score"] == m.assess({"title": "Robotics Engineer", "company": "Acme", "location": ""}, text)[0]["score"]
+
+
+def test_a_title_only_posting_says_so():
+    m = score.Matcher(PREFS, PROFILE)
+    p = m.assess({"title": "Robotics Engineer", "company": "Acme", "location": ""}, "")[0]["parts"]
+    assert p["evidence"] == "title" and p["skills"] is None  # unknown until the text is read, not zero
+
+
+def test_a_years_warning_quotes_its_line():
+    m = score.Matcher(PREFS, PROFILE)
+    text = "Your profile\nAt least 7 years of experience in robotics software\nC++\n"
+    fields, _ = m.assess({"title": "Senior Robotics Engineer", "company": "Acme", "location": ""}, text)
+    q = fields["parts"]["quotes"]
+    assert "7 years of experience" in q["asks 7+ years"] and q["senior role"].lower() == "senior"
+    assert fields["parts"]["level"] < 100
+
+
+def test_a_posting_abroad_is_hidden():
+    """Only the person's countries: a career site's posting in "Brazil" or "Newtown Square, us" reached the Board,
+    because only city names were recognised. Country names (English, German) and trailing country codes count too."""
+    m = score.Matcher(PREFS, PROFILE)  # targets: DE
+    off = lambda loc: m.assess({"title": "Robotics Engineer", "company": "Acme", "location": loc}, "")[1]
+    for loc in ("Brazil", "Newtown Square, us", "USA - Remote", "Cambridge Office, United Kingdom", "Zürich, Schweiz", "Toronto", "Turkey"):
+        assert off(loc) == "abroad", loc
+    # Cham: the biggest Cham is Swiss, but there is one in Bavaria: a town name the person's country has counts as theirs
+    for loc in ("Walldorf, de", "Berlin Germany", "Munich", "Remote", "2 Locations", "", "bundesweit, de", "Raum Stuttgart", "Cham, Oberpfalz",
+                "Steinbach (Taunus)"):  # a small German town the city list lacks: a small namesake abroad (Manitoba) doesn't count
+        assert off(loc) != "abroad", loc
+    # a posting in several places is the person's when one of them is in their country (22 Nov review: the first place
+    # named decided, so Munich among Paris and London was filed abroad); a German state's code is no country (BY, BW, BE)
+    for loc in ("Paris / Amsterdam / Munich / London", "Remote Canada; Remote Germany; Remote UK", "Cologne / United Kingdom / Spain",
+                "Graz, Hall in Tirol, München, Wien", "Berlin Office / Norway / Germany", "München, BY", "Stuttgart, BW", "Berlin, BE",
+                "Hub - Berlin", "Remote - European Union"):
+        assert off(loc) != "abroad", loc
+    for loc in ("Paris", "London, UK", "Vienna, Austria", "Paris / London", "Heerlen, Limburg, Nederland"):  # Limburg is also a German town
+        assert off(loc) == "abroad", loc
+    assert places.country_of("Hosur Road Bangalore, in") == "IN" and places.country_of("Deutschland") == "DE"

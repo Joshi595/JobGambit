@@ -8,6 +8,7 @@ import email.utils
 import html
 import imaplib
 import json
+import logging
 import mimetypes
 import re
 import smtplib
@@ -17,7 +18,7 @@ import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from jobgambit.core import secrets
+from jobgambit.core import net, secrets
 from jobgambit.core import profile as pf
 from jobgambit.core.data import atomic_write, db, home
 
@@ -382,7 +383,8 @@ def _get(m, uid, thrid: bool) -> dict:
             "body": body[:4000], "head": f"{frm} {subject}".lower(), "text": f"{frm} {subject} {body}".lower()}
 
 
-def fetch(since: date):
+def fetch(since: date, newest: int = CAP):
+    """The mails since that day, at most the newest of each folder."""
     thrid = gmail()  # Gmail's conversation id, for the "Open in Gmail" link
     m = _imap()
     out = []
@@ -391,7 +393,7 @@ def fetch(since: date):
             m.select(folder, readonly=True)
             query = f'SINCE {since.strftime("%d-%b-%Y")} NOT FROM "{settings()["address"]}"'  # not the person's own mails
             uids = (m.uid("SEARCH", None, query)[1][0] or b"").split()
-            out += [_get(m, uid, thrid) for uid in uids[-CAP:]]
+            out += [_get(m, uid, thrid) for uid in uids[-newest:]]
         return out
     finally:
         m.logout()
@@ -473,9 +475,24 @@ def _save(st: dict):
     atomic_write(home() / "mail_state.json", json.dumps(st))
 
 
+def fresh(con, row: dict) -> bool:
+    """row as the database holds it now, under the write lock (row may be a copy read minutes ago, before the AI read the
+    mails: what the person set since must stay). True when its status changed since. row is updated in place."""
+    if not con.in_transaction:
+        con.execute("begin immediate")
+    now = con.execute("select status, data from applications where id=?", (row["id"],)).fetchone()
+    changed = bool(now) and now["status"] != row["status"]
+    if now:
+        row.update(status=now["status"], data=now["data"])
+    return changed
+
+
 def record(con, row: dict, m: dict, signal: str, status: str | None = None, at: str = ""):
     """Adds the mail to the application's replies and learns its conversation and job numbers, so the next mail about it
-    links at once. row is updated in place."""
+    links at once. status was worked out from row: if the status changed since, the mail's step is taken from the new
+    one. row is updated in place."""
+    if fresh(con, row) and status:
+        status = step(row, signal)
     data = _data(row)
     replies = data.setdefault("replies", [])
     if not any(x.get("date") == m["date"] and x.get("subject") == m["subject"] for x in replies):  # read again: once
@@ -490,11 +507,13 @@ def record(con, row: dict, m: dict, signal: str, status: str | None = None, at: 
         data["interview_at"] = at
     row["data"], row["status"] = json.dumps(data), status or row["status"]
     con.execute("update applications set status=?, data=? where id=?", (row["status"], row["data"], row["id"]))
+    return status
 
 
 def unrecord(con, row: dict, m: dict):
     """A mail that was linked to the wrong application leaves it: its reply, conversation, job numbers and time go, and
     the status it set goes back (unless the person changed it since)."""
+    fresh(con, row)
     data = _data(row)
     mine = [x for x in data.get("replies", []) if x.get("date") == m["date"] and x.get("subject") == m["subject"]]
     data["replies"] = [x for x in data.get("replies", []) if x not in mine]
@@ -517,7 +536,7 @@ def step(row: dict, signal) -> str | None:
     """The status a mail moves its application to: forward, or to rejected. A closed application that comes back is the
     person's call (the mail is open in Needs you)."""
     if signal == "acknowledgement" and row["status"] in ("pending", "withdrawn"):  # kept as not sent, but it went out
-        return "applied"  # (join.com sends at its first step: NAIRON, 7 Nov)
+        return "applied"  # (join.com sends at its first step, 7 Nov)
     new = signal if signal in ("rejected", "offer", "interview", "assessment") else None
     if new and (row["status"] in CLOSED or new != "rejected" and STEPS.index(new) <= (STEPS + [row["status"]]).index(row["status"])):
         return None
@@ -565,7 +584,10 @@ def triage(m, cands: list[dict]) -> dict | None:
     try:
         out = ai.answer(prompts.build("triage_mail", applications=apps, mail=untrusted(text), today=date.today().isoformat()),
                         Triage, ai.chosen(prefs.agent, "economy"), timeout=180).model_dump()
+    except ai.UsageLimit:  # the plan's limit: the caller stops asking for this check
+        raise
     except Exception:  # its own errors, a missing command, a broken answer: the rules decide
+        logging.getLogger(__name__).warning("the AI's reading of a mail failed", exc_info=True)
         return None
     out["signal"] = out["signal"] if out["signal"] in ("interview", "assessment", "offer", "action", "rejected", "acknowledgement") else None
     out["app_id"] = out["app_id"] if out["app_id"] in {r["id"] for r in cands} else 0
@@ -590,6 +612,18 @@ def _note(row, signal, new, company):
 
 
 def check_replies() -> dict:
+    """_check_replies, one at a time across processes (the app's button and the hourly task both rewrote mail_state)."""
+    from jobgambit.core import data
+    with data.locked("mail") as ok:
+        if not ok:
+            return {"changed": [], "unclear": [], "to_check": [], "busy": BUSY}
+        return _check_replies()
+
+
+BUSY = "A check is already running."
+
+
+def _check_replies() -> dict:
     """Mails since the last check. Each one about an application is logged in mail_items: settled by itself (filed:
     receipts, clear rejections and status changes) or open in Needs you (an interview, test, offer, something to do, a
     reply nobody could read for sure, or a rejection whose application is unclear). Nothing is dropped silently; every
@@ -641,7 +675,11 @@ def _one(m: dict, rows: list[dict], address: str, out: dict):
     if out["budget"] and (signal is None or signal in ("interview", "assessment") and not when(m)
                           or not row and cands and (signal in IMPORTANT or signal == "rejected")):
         out["budget"] -= 1
-        t = triage(m, [row] if row else cands)
+        from jobgambit.core import ai
+        try:
+            t = triage(m, [row] if row else cands)
+        except ai.UsageLimit:  # no more AI reads in this check (each one would fail the same way): the rules decide
+            out["budget"], t = 0, None
         if t:
             summary, at = t["summary"], t["when"]
             if signal in ("interview", "assessment") and t["signal"] not in ("interview", "assessment"):
@@ -662,7 +700,7 @@ def _one(m: dict, rows: list[dict], address: str, out: dict):
         ranked[0]["why"] = " · ".join(filter(None, ["the AI's pick", ranked[0]["why"]]))
     with db() as con:
         if row:
-            record(con, row, m, signal, new, at)
+            new = record(con, row, m, signal, new, at)
     with db() as con:
         con.execute("insert or ignore into mail_items(msg_id, date, frm, subject, thread, signal, snippet, app_id, candidates, at,"
                     " body, summary, auto, done, note) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -699,7 +737,7 @@ def recheck() -> int:
         with db() as con:
             if row:
                 found += 1
-                record(con, row, m, signal, new, it["at"] or "")
+                new = record(con, row, m, signal, new, it["at"] or "")
             done = it["done"] or (row is not None and signal not in IMPORTANT)
             con.execute("update mail_items set app_id=?, candidates=?, body=?, done=?, auto=?, note=? where id=?",
                         (row["id"] if row else None, json.dumps(reasons(m, cands)), (m.get("body") or "")[:4000], int(done),
@@ -713,25 +751,27 @@ def reminders():
     doesn't arrive at once is sent again, so it's marked as sent when queued."""
     from jobgambit.core import alerts
     now = datetime.now()
-    with db() as con:
-        for r in con.execute("select id, company, role, data from applications where data like '%interview_at%'").fetchall():
-            data = json.loads(r["data"])
-            try:
-                t = _local(datetime.fromisoformat(data["interview_at"]))  # one stored with an offset still reminds
-            except (KeyError, TypeError, ValueError):
-                continue
-            sent, hhmm, left = data.setdefault("reminded", {}), t.strftime("%H:%M"), t - now
-            for kind, due, title in (
-                    ("day", t.date() == now.date() + timedelta(days=1) and now.hour >= 17, f"interview tomorrow at {hhmm}"),
-                    ("morning", t.date() == now.date() and now.hour >= 8 and left > timedelta(hours=3), f"interview today at {hhmm}"),
-                    ("soon", timedelta(0) < left <= timedelta(hours=3),
-                     f"interview at {hhmm} (in {max(1, round(left.total_seconds() / 3600))} hours)")):
-                if due and sent.get(kind) != data["interview_at"]:
-                    alerts.push("interview", f"JobGambit: {title} · {r['company']}",
-                                "\n".join(x for x in (r["role"], t.strftime("%a %d.%m.%Y %H:%M")) if x),
-                                key=f"reminder|{r['id']}|{kind}|{data['interview_at']}")
-                    sent[kind] = data["interview_at"]
-                    con.execute("update applications set data=? where id=?", (json.dumps(data), r["id"]))
+    with db() as con:  # read, then let go: the outbox writes through its own connection
+        rows = con.execute("select id, company, role, data from applications where data like '%interview_at%'").fetchall()
+    for r in rows:
+        data = json.loads(r["data"])
+        try:
+            t = _local(datetime.fromisoformat(data["interview_at"]))  # one stored with an offset still reminds
+        except (KeyError, TypeError, ValueError):
+            continue
+        sent, hhmm, left = data.get("reminded", {}), t.strftime("%H:%M"), t - now
+        for kind, due, title in (
+                ("day", t.date() == now.date() + timedelta(days=1) and now.hour >= 17, f"interview tomorrow at {hhmm}"),
+                ("morning", t.date() == now.date() and now.hour >= 8 and left > timedelta(hours=3), f"interview today at {hhmm}"),
+                ("soon", timedelta(0) < left <= timedelta(hours=3),
+                 f"interview at {hhmm} (in {max(1, round(left.total_seconds() / 3600))} hours)")):
+            if due and sent.get(kind) != data["interview_at"]:
+                alerts.push("interview", f"JobGambit: {title} · {r['company']}",
+                            "\n".join(x for x in (r["role"], t.strftime("%a %d.%m.%Y %H:%M")) if x),
+                            key=f"reminder|{r['id']}|{kind}|{data['interview_at']}")
+                with db() as con:  # only its own mark: a reply recorded meanwhile stays
+                    con.execute("update applications set data=json_set(data, '$.reminded.' || ?, ?) where id=?",
+                                (kind, data["interview_at"], r["id"]))
 
 
 def digest():
@@ -763,7 +803,10 @@ def watchdog(loud: bool = False):
     it only catches up (the computer was probably off)."""
     from jobgambit.core import alerts, scheduler
     ok = _state().get("ok_at", "")
-    if not configured() or (ok and datetime.fromisoformat(ok) > datetime.now() - timedelta(hours=3)):
+    if not configured():
+        return
+    # the check's own interval and an hour more: one every 5 hours is no silent one after 4
+    if ok and datetime.fromisoformat(ok) > datetime.now() - timedelta(hours=max(3, scheduler.mail_hours() + 1)):
         return
     if loud:
         alerts.push("action", "JobGambit's email check isn't running",
@@ -775,29 +818,32 @@ def watchdog(loud: bool = False):
 
 def hourly():
     """The scheduled run. Alerts that didn't arrive go first. A check that fails says so (every 6 hours at most): a
-    silent stop would hide interview mails."""
-    from jobgambit.core import alerts
-    alerts.flush()
-    result = ""
-    if configured():
-        try:
-            st = _state()
-            if not st.get("rechecked"):  # once, after the 0.12 update: the mails asked about read with the new linking
-                st["rechecked"] = True
-                _save(st)
-                recheck()
-            result = check_replies()
-        except Exception as e:
-            st = _state()
-            if not st.get("broken_at") or datetime.fromisoformat(st["broken_at"]) < datetime.now() - timedelta(hours=6):
-                alerts.send("reply", "JobGambit can't read your email",
-                            f"{e}\nReplies to your applications aren't being checked until this works again (Settings › Email).", force=True)
-                st["broken_at"] = datetime.now().isoformat(timespec="minutes")
-                _save(st)
-            result = f"email check failed: {e}"
-    reminders()
-    digest()
-    return result
+    silent stop would hide interview mails. One at a time across processes: a second says so and does nothing."""
+    from jobgambit.core import alerts, data
+    with data.locked("mail") as ok:
+        if not ok:
+            return BUSY
+        alerts.flush()
+        result = ""
+        if configured():
+            try:
+                st = _state()
+                if not st.get("rechecked"):  # once, after the 0.12 update: the mails asked about read with the new linking
+                    st["rechecked"] = True
+                    _save(st)
+                    recheck()
+                result = _check_replies()
+            except Exception as e:
+                st = _state()
+                if not st.get("broken_at") or datetime.fromisoformat(st["broken_at"]) < datetime.now() - timedelta(hours=6):
+                    alerts.send("reply", "JobGambit can't read your email",
+                                f"{e}\nReplies to your applications aren't being checked until this works again (Settings › Email).", force=True)
+                    st["broken_at"] = datetime.now().isoformat(timespec="minutes")
+                    _save(st)
+                result = f"email check failed: {e}"
+        reminders()
+        digest()
+        return result
 
 
 STALE_DAYS = 60  # the original pipeline's sweep: an open application with no news for 60 days
@@ -818,18 +864,37 @@ def sweep() -> list[str]:
 
 
 
+class NotSent(Exception):
+    """The mail never left: building it, connecting or signing in failed, or the server refused it."""
+
+
 def send(to: str, subject: str, body: str, files: list[Path] = ()) -> str:
-    s = settings()
-    msg = email.message.EmailMessage(email.policy.default.clone(max_line_length=998))
-    name = pf.read("profile").get("basics", {}).get("name", "")
-    msg["From"], msg["To"], msg["Subject"] = email.utils.formataddr((name, s["address"])), to, subject
-    msg["Date"] = email.utils.formatdate(localtime=True)
-    msg.set_content(body)
-    for f in files:
-        kind = (mimetypes.guess_type(f.name)[0] or "application/octet-stream").split("/")
-        msg.add_attachment(Path(f).read_bytes(), maintype=kind[0], subtype=kind[1], filename=Path(f).name)
-    _, smtp_host, port = hosts()
-    with _smtp(smtp_host, port) as server:
+    """NotSent when nothing went out; any other error: the mail was being handed over, so it may have."""
+    server = None
+    try:
+        s = settings()
+        msg = email.message.EmailMessage(email.policy.default.clone(max_line_length=998))
+        name = pf.read("profile").get("basics", {}).get("name", "")
+        msg["From"], msg["To"], msg["Subject"] = email.utils.formataddr((name, s["address"])), to, subject
+        msg["Date"] = email.utils.formatdate(localtime=True)
+        msg.set_content(body)
+        for f in files:
+            kind = (mimetypes.guess_type(f.name)[0] or "application/octet-stream").split("/")
+            msg.add_attachment(Path(f).read_bytes(), maintype=kind[0], subtype=kind[1], filename=Path(f).name)
+        _, smtp_host, port = hosts()
+        server = _smtp(smtp_host, port)
         server.login(s["address"], secrets.get("email_password").replace(" ", ""))
+    except Exception as e:
+        if server:
+            server.close()
+        raise NotSent(str(e) or type(e).__name__) from e
+    try:
         server.send_message(msg)
+    except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError) as e:  # the server's own no
+        raise NotSent(str(e)) from e
+    finally:
+        try:  # taken or not is settled by now: a goodbye that fails changes nothing
+            server.quit()
+        except (OSError, smtplib.SMTPException):
+            server.close()
     return f"sent to {to}"

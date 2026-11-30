@@ -17,6 +17,7 @@
 <script src="/static/js/applications.js"></script>
 <script src="/static/js/needs.js"></script>
 <script src="/static/js/board.js"></script>
+<script src="/static/js/coverage.js"></script>
 <script src="/static/js/designs.js"></script>
 <script src="/static/js/settings.js"></script>
 <script src="/static/js/practice.js"></script>
@@ -70,9 +71,13 @@
 
   <main id="view" tabindex="-1"></main>
 </div>
-<div class="toast" :class="{ on: $store.toast.msg, bad: $store.toast.kind === 'bad' }" role="status" aria-live="polite">
+<div class="toast" :class="{ on: $store.toast.msg, bad: $store.toast.kind === 'bad' }" role="status" aria-live="polite"
+     @mouseenter="$store.toast.hold()" @mouseleave="$store.toast.release()" @focusin="$store.toast.hold()" @focusout="$store.toast.release()">
   <span x-text="$store.toast.msg"></span>
   <button class="btn ghost sm" x-show="$store.toast.msg && !!$store.toast.undo" @click="$store.toast.undo(); $store.toast.msg = ''" x-text="t('undo')"></button>
+  <template x-for="a in ($store.toast.msg && $store.toast.actions) || []" :key="a.label">
+    <button class="chip" @click="a.run(); $store.toast.msg = ''" x-text="a.label"></button>
+  </template>
 </div>
 </body>
 </html>

@@ -1,5 +1,6 @@
 """Setup wizard and profile: import a CV, edit the profile, preferences, form answers and writing style."""
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -359,7 +360,7 @@ def sign_in(name: str):
     from jobgambit.core.system import open_terminal
     cmd = [a.path(), *SIGN_IN[name][1:]]
     try:
-        open_terminal(cmd)
+        open_terminal(cmd, {**os.environ, **a.account_env()})  # the account its calls use
     except OSError as e:  # no terminal app found (a minimal Linux desktop)
         raise HTTPException(500, f"Couldn't open a terminal window ({e}). Open one yourself and run: {' '.join(cmd)}")
     return {"ok": True}

@@ -12,12 +12,14 @@ from datetime import date, timedelta
 
 from rapidfuzz import fuzz
 
-from jobgambit.core import sources
+from jobgambit.core import ats, pages, queries, sources
 from jobgambit.core import profile as pf
 from jobgambit.core.data import db
 
 STRONG = {"applying", "apply link", "you", "pasted"}  # links worth a page fetch to find the hiring system behind them
-PROBE = ("greenhouse", "lever", "ashby", "personio", "smartrecruiters", "recruitee", "workable", "softgarden")
+PROBE = ("greenhouse", "lever", "ashby", "personio", "smartrecruiters", "recruitee", "workable", "softgarden", "join", "teamtailor",
+         "breezy", "bamboohr")
+PROBE_REF = {"teamtailor": "{}.teamtailor.com"}  # how a name becomes the hiring system's address (else the name itself)
 NO_CTX = {"country": "", "country_name": ""}
 
 
@@ -32,10 +34,10 @@ def add(kind, ref, company, origin):
 
 def learn(url, company, origin, title="", fetch=True):
     """Remember the career site a link reveals; strong origins may fetch the page. Returns (kind, ref) or None."""
-    found = sources.ats_ref(url or "")
+    found = ats.ats_ref(url or "")
     if not found and fetch and origin in STRONG and (url or "").startswith("http"):
         try:
-            found = sources.find_ats(url) or own_page(url, company, origin, title)
+            found = ats.find_ats(url) or own_page(url, company, origin, title)
         except Exception:  # learning is a bonus: never breaks a search or an application
             found = None
     if found:
@@ -54,10 +56,29 @@ def own_page(url, company, origin, title):
     if any(b in host for b in sources.BOARDS) or (origin != "you" and not any(w in host for w in words)):
         return None
     ref = url if origin == "you" else url.split("?")[0].rsplit("/", 1)[0] + "/"  # the posting's parent: usually the job list
-    got = sources.page(company, ref, NO_CTX)
+    try:
+        got = pages.page(company, ref, NO_CTX)
+    except RuntimeError:
+        got = []
     if len(got) >= 3 and (not title or any(fuzz.token_set_ratio(norm(g["title"]), norm(title)) >= 80 for g in got)):
         return "page", ref
-    return None
+    return own_sitemap(url, title)
+
+
+def own_sitemap(url, title):
+    """A careers page that lists no jobs (built by JavaScript: Wix, Webflow…) whose job pages are in the site's sitemap:
+    the folder they share (spleenlab.ai/jobpostings/). With a title, one page's address must read like it."""
+    u = urllib.parse.urlparse(url)
+    root = f"{u.scheme}://{u.netloc}/sitemap.xml"
+    try:
+        links = [l.rstrip("/") for l in pages.sitemap_links(root) if pages.JOB_PATH.search(urllib.parse.urlparse(l).path)]
+    except RuntimeError:
+        return None
+    if not links or title and not any(fuzz.token_set_ratio(norm(urllib.parse.unquote(l.rsplit("/", 1)[1]).replace("-", " ")),
+                                                           norm(title)) >= 80 for l in links):
+        return None
+    folder = min((l.rsplit("/", 1)[0] for l in links), key=lambda f: sum(not l.startswith(f + "/") for l in links))
+    return "sitemap", f"{root}#re:{re.escape(folder.split('//', 1)[1])}/[^/?#]+"
 
 
 def learn_all(links, fetch=20):
@@ -70,14 +91,14 @@ def learn_all(links, fetch=20):
 
 
 def companies() -> set:
-    """Companies with a career site that still lists jobs (an empty one may have moved: it is looked for again)."""
+    """Companies with a career site that still lists jobs (an empty or failing one may have moved: it is looked for again)."""
     with db() as con:
-        return {(r[0] or "").lower() for r in con.execute("select company from sites where empty_since is null")}
+        return {(r[0] or "").lower() for r in con.execute("select company from sites where empty_since is null and fails < 3")}
 
 
 def seed():
-    """Every run: the target countries' pack sites (universities, institutes; new ones in a pack update arrive this way).
-    Once: the person's companies.yaml, plus a free link check over every stored posting and application."""
+    """Every run: the target countries' pack sites (universities, institutes; new ones in a pack update arrive this way)
+    and the person's companies.yaml. Once: a free link check over every stored posting and application."""
     from jobgambit.core import countries, search
     packs = [c for t in pf.Preferences.model_validate(pf.read("preferences")).targets for c in countries.pack(t.code).get("career_sites") or []]
     for c in packs:
@@ -87,12 +108,12 @@ def seed():
         for r in con.execute("select kind, ref from sites where origin='pack'").fetchall():
             if (r["kind"], r["ref"].lower()) not in keep:
                 con.execute("delete from sites where kind=? and ref=?", (r["kind"], r["ref"]))
+    for c in (pf.read("companies") if (pf.folder() / "companies.yaml").exists() else None) or []:
+        if c.get("kind") and c.get("ref"):  # every run: a company added later is scanned too (add() skips known ones)
+            add(c["kind"], c["ref"], c.get("name") or c["ref"], "you")
     state = search.load_state()
     if state.get("sites_seeded"):
         return
-    for c in (pf.read("companies") if (pf.folder() / "companies.yaml").exists() else None) or []:
-        if c.get("kind") and c.get("ref"):
-            add(c["kind"], c["ref"], c.get("name") or c["ref"], "you")
     with db() as con:
         rows = con.execute("select company, url, data from jobs where coalesce(why, '') not like '[junk]%' "
                            "and coalesce(why, '') not like '[excluded]%'").fetchall()
@@ -102,9 +123,7 @@ def seed():
             learn(url, r["company"], "posting", fetch=False)
     for a in apps:
         learn(json.loads(a["data"] or "{}").get("url"), a["company"], "posting", fetch=False)
-    state = search.load_state()
-    state["sites_seeded"] = True
-    search.save_state(state)
+    search.patch_state(sites_seeded=True)
 
 
 EMPTY_AFTER = 7  # scans in a row without jobs (on a site that had some): it probably moved; scanned weekly from then on
@@ -139,10 +158,9 @@ def record(kind, ref, count, error=""):
 
 def scanners() -> dict:
     """Every scanner: the worldwide ones plus each target country's pack."""
-    from jobgambit.core import search
-    out = dict(sources.SCANNERS)
+    out = dict(ats.SCANNERS)
     for t in pf.Preferences.model_validate(pf.read("preferences")).targets:
-        out.update(search.pack_sources(t.code)[1])
+        out.update(queries.pack_sources(t.code)[1])
     return out
 
 
@@ -157,9 +175,9 @@ def probe(limit=30) -> int:
     state = search.load_state()
     probed, cutoff = state.setdefault("probed", {}), (date.today() - timedelta(days=30)).isoformat()
     with db() as con:
+        # junk ones too: a small firm's only posting may be judged off-topic on its title (Spleenlab: "Dual study program")
         rows = con.execute("select company, title, coalesce(score, 0) s from jobs where coalesce(company, '') != '' and "
-                           "source != 'career site' and coalesce(why, '') not like '[junk]%' and "
-                           "coalesce(why, '') not like '[excluded]%' order by s desc").fetchall()
+                           "source != 'career site' and coalesce(why, '') not like '[excluded]%' order by s desc").fetchall()
         empty = {(r[0] or "").lower(): r[1] for r in con.execute("select company, empty_since from sites where empty_since is not null")}
     have, titles = companies(), {}
     for r in rows:
@@ -169,9 +187,9 @@ def probe(limit=30) -> int:
     def check(company):
         words = sources.slug(re.sub(sources.LEGAL, "", company, flags=re.I), 60).split("-")
         for kind in PROBE:
-            for ref in dict.fromkeys(["".join(words), "-".join(words)]):
+            for ref in dict.fromkeys(PROBE_REF.get(kind, "{}").format(w) for w in ["".join(words), "-".join(words)]):
                 try:
-                    got = sources.SCANNERS[kind](company, ref, NO_CTX)
+                    got = ats.SCANNERS[kind](company, ref, NO_CTX)
                 except Exception:
                     continue
                 if any(fuzz.token_set_ratio(norm(g["title"]), t) >= 88 for g in got for t in titles[company]):
@@ -184,9 +202,7 @@ def probe(limit=30) -> int:
         probed[company.lower()] = date.today().isoformat()
         if found:
             add(*found, company, "name check")
-    state = search.load_state()  # the search may have saved its own state meanwhile
-    state["probed"] = probed
-    search.save_state(state)
+    search.patch_state(probed=probed)  # the search may have saved its own state meanwhile
     return sum(1 for _, f in results if f)
 
 

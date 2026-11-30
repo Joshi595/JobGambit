@@ -34,7 +34,7 @@
         <div>
           <span class="set-t" x-text="name"></span>
           <span class="badge" :class="ok ? 'ok' : ''" x-text="ok ? t('health.installed') : t('health.missing')"></span>
-          <span class="badge warn" x-show="ok && name !== 'claude'" x-text="t('settings.agent_beta')"></span>
+          <span class="badge warn" x-show="ok && name === 'antigravity'" x-text="t('settings.agent_beta')"></span>
           <span class="set-d" x-show="results[name]" :class="results[name]?.startsWith('✓') ? 'ok' : results[name]?.startsWith('✗') && 'bad'" role="status" x-text="results[name]"></span>
         </div>
         <div class="ctl" x-show="ok">
@@ -52,6 +52,8 @@
       <button class="btn" @click="exportJson()"><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-file-text"/></svg><span x-text="t('health.export')"></span></button>
       <button class="btn" @click="update()"><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-refresh-cw"/></svg><span x-text="t('health.update')"></span></button>
       <button class="btn" @click="report()"><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-copy"/></svg><span x-text="t('health.report')"></span></button>
+      <a class="btn" x-show="h?.repo" :href="h?.repo + '/discussions'" target="_blank" rel="noopener"><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-message-square"/></svg><span x-text="t('health.feedback')"></span></a>
+      <a class="btn" x-show="h?.repo" :href="h?.repo" target="_blank" rel="noopener"><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-star"/></svg><span x-text="t('health.star')"></span></a>
       <button class="btn danger" @click="quit()" x-text="t('quit')"></button>
     </div>
     <p class="msg info small" x-show="note" role="status" x-text="note"></p>

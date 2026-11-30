@@ -50,7 +50,8 @@ Write-Host "  1) Claude (Pro or Max)"
 Write-Host "  2) ChatGPT (Plus or Pro) - Codex"
 Write-Host "  3) Google AI Pro / Ultra - Antigravity"
 Write-Host "  4) Already installed / skip"
-$choice = Read-Host "Type 1, 2, 3 or 4"
+# JOBGAMBIT_AI = 1-4 answers it without asking (the installer test on CI: nobody is there to type)
+$choice = if ($env:JOBGAMBIT_AI) { $env:JOBGAMBIT_AI } else { Read-Host "Type 1, 2, 3 or 4" }
 switch ($choice) {
     "1" { if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { irm https://claude.ai/install.ps1 | iex } }
     "2" {

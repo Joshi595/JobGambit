@@ -3,6 +3,7 @@ the person's decisions, PDFs with checks, archive. Ported from the original pipe
 
 Work files live in <data>/work/<job key>/ until the application is archived in <data>/applications/.
 """
+import io
 import json
 import hashlib
 import os
@@ -16,7 +17,7 @@ from ruamel.yaml import YAML
 
 from rapidfuzz import fuzz
 
-from jobgambit.core import ai, check, posting, prompts, render, score, skillmap, sources
+from jobgambit.core import ai, check, lines, places, posting, prompts, render, score, skillmap, sources
 from jobgambit.core import profile as pf
 from jobgambit.core.data import atomic_write, db, home
 from jobgambit.core.profile import Field, Model
@@ -311,6 +312,15 @@ def agent():
     return ai.chosen(prefs().agent)
 
 
+def writer():
+    """The AI that writes CVs and letters: the chosen one, when it writes them."""
+    a = agent()
+    if a is not None and not getattr(a, "writes", True):
+        raise ai.AIError(f"{a.label} doesn't write CVs and letters yet: your blind comparison of its documents comes first. "
+                         "Choose Claude in Settings › AI to write them.")
+    return a
+
+
 def untrusted(text: str) -> str:
     """A posting or mail can't close (or reopen) its own fence, not even with a tag built from what one removal leaves."""
     while True:
@@ -341,10 +351,10 @@ def keywords(desc: str, p: dict, cv: str = "", k: dict | None = None) -> list[di
     shows it, nothing names it: never claimed), missing (not in their profile: never claimed)."""
     k = k or known(p)
     out, on_cv = {}, k["index"].find(cv)
-    for w, u in score.units(desc):
+    for w, u in lines.units(desc):
         for cid, said in k["index"].hits(u).items():
             t = out.setdefault(cid, {"id": cid, "term": said, "name": k["names"][cid], "have": k["have"][cid], "must": False})
-            t["must"] = t["must"] or w >= score.WEIGHT["none"]
+            t["must"] = t["must"] or w >= lines.WEIGHT["none"]
     words = {}  # one posting word two concepts share ("GPU", "DSGVO") shows once, as the CV best covers it
     for t in sorted(out.values(), key=lambda t: (t["id"] not in on_cv, -t["have"])):
         t.update(in_cv=t["id"] in on_cv, related=k["shows"].get(t["id"], []) if 0 < t["have"] < 1 else [])
@@ -441,9 +451,10 @@ def _title(t) -> str:
 
 def applied_index():
     """Sent applications (not the ones saved for later), by job key, by company and by title, for applied_to()."""
+    sql = ("select a.id, a.job_key, a.company, a.role, a.date_applied, a.status, j.location"
+           " from applications a left join jobs j on j.key = a.job_key where a.status != 'pending'")
     with db() as con:
-        rows = [dict(r) for r in con.execute("select a.id, a.job_key, a.company, a.role, a.date_applied, a.status, j.location"
-                                             " from applications a left join jobs j on j.key = a.job_key where a.status != 'pending'")]
+        rows = [dict(r) for r in con.execute(sql)]
     by_company, by_title = {}, {}
     for r in rows:
         by_company.setdefault(_company(r["company"]), []).append(r)
@@ -455,7 +466,7 @@ def applied_to(job: dict, index=None) -> dict | None:
     """The application already sent for this job: the same posting, or the same job found on another site (same
     company, near-identical title; or the same title at another name of that employer, as the Board's duplicates:
     Mercedes-Benz / Mercedes-Benz Tech Innovation). None when there is none."""
-    from jobgambit.core.search import same_company
+    from jobgambit.core.store import same_company
     by_key, by_company, by_title = index or applied_index()
     if job.get("key") in by_key:
         return by_key[job["key"]]
@@ -529,7 +540,7 @@ def _draft(key: str, depth: str, stop_on_blocker: bool, resume=None, note: str =
     permits = "; ".join(f"{c.code}: {c.permit or 'unknown'}" + (" (needs sponsorship)" if c.needs_sponsorship else "") for c in pr.targets)
     style = style_text()
     lessons, k = pf.read("lessons") or "(none yet)", known(p)
-    has, lacks = term_lists(keywords(job["description"], p, "", k), k, want != "match" and want != score.posting_language(job["description"]))
+    has, lacks = term_lists(keywords(job["description"], p, "", k), k, want != "match" and want != places.posting_language(job["description"]))
     page_limit, word_budget = cv_budget(pr, job.get("country") or "")
     tailor_prompt = prompts.build(
         "tailor", factsheet=factsheet(p), style=style, lessons=lessons, variants=variants_text(posting_text=job["description"], profile=p), has=has, lacks=lacks,
@@ -542,7 +553,7 @@ def _draft(key: str, depth: str, stop_on_blocker: bool, resume=None, note: str =
     saved_input = load(key, "tailor_input")
     if saved_input and saved_input.get("hash") != fingerprint:
         resume = None
-    t = resume or ai.answer(tailor_prompt, Tailor, agent(), 900, key).model_dump()
+    t = resume or ai.answer(tailor_prompt, Tailor, writer(), 900, key).model_dump()
     dump(key, "tailor", t)
     dump(key, "tailor_input", {"hash": fingerprint})
     fit = {**t["job"], "score": job.get("score")}
@@ -563,7 +574,7 @@ def _draft(key: str, depth: str, stop_on_blocker: bool, resume=None, note: str =
     rev = ai.answer(prompts.build("review", factsheet=factsheet(p), style=style, cv_rules=cv_rules(), draft=draft_text,
                                   lessons=lessons, permits=permits or "not stated",
                                   availability=availability(pr), start=pr.start or "to be agreed",
-                                  posting=untrusted(job["description"])), Review, agent(), 900, key).model_dump()
+                                  posting=untrusted(job["description"])), Review, writer(), 900, key).model_dump()
     dump(key, "review", rev)
     merge_review(items, letter, rev["edits"], bullets(p))
     ground(items, p, k)
@@ -848,7 +859,7 @@ def decide(key: str, decisions: list[dict]) -> dict:
     job, p = posting.get(key), pf.profile().model_dump()
     todo = "\n".join(f"{r['id']}: {meta[r['id']]['new']} | comment: {r.get('comment') or '(none)'}" for r in revise if r["id"] in meta)
     rev = ai.answer(prompts.build("revise", factsheet=factsheet(p), style=style_text(), cv_rules=cv_rules(), cards=todo, **letter_size(),
-                                  posting=untrusted(job["description"]), language=prop["language"]), Revision, agent(), key=key).model_dump()
+                                  posting=untrusted(job["description"]), language=prop["language"]), Revision, writer(), key=key).model_dump()
     fixed = {e["id"]: e for e in rev["edits"]}
     prop["items"] = [{**meta[r["id"]], "new": fixed.get(r["id"], {}).get("new", meta[r["id"]]["new"]),
                       "reason": "revised: " + fixed.get(r["id"], {}).get("reason", "")} for r in revise if r["id"] in meta and not r["id"] in paras]
@@ -894,7 +905,7 @@ def change(key: str, request: str) -> dict:
         "change", factsheet=factsheet(p), style=style_text(), cv_rules=cv_rules(), **letter_size(),
         cards="\n".join(f"{c['id']} ({c['section']}): {c['new']}" for c in lines), problems="\n".join(problems) or "(none)",
         request=request.strip() or "Fix the problems the checks found.", posting=untrusted(job["description"]),
-        language=final["language"], repair_scope=repair_scope), Change, agent(), key=key).model_dump()
+        language=final["language"], repair_scope=repair_scope), Change, writer(), key=key).model_dump()
     if rev["language"] and rev["language"].lower() != final["language"]:  # subject, salutation, every line: a new draft
         return {"restart": rev["language"].lower()}
     by, k = {c["id"]: c for c in lines}, known(p)
@@ -1090,9 +1101,10 @@ def add_variants(acc, bl, source, rounds=()):
             lib.setdefault(bid, []).append({"text": v["text"], "source": source, "date": date.today().isoformat()})
     out = YAML()
     out.width = 4096
-    with path.open("w", encoding="utf-8") as f:
-        f.write("# Wordings you approved in past applications (reused in new ones).\n")
-        out.dump(lib, f)
+    buf = io.StringIO()
+    buf.write("# Wordings you approved in past applications (reused in new ones).\n")
+    out.dump(lib, buf)
+    atomic_write(path, buf.getvalue())  # whole: a crash never leaves half the approved wordings
 
 
 def finish(key: str, status: str = "applied", method: str = "", note: str = "", when: str = "", clear: bool = True,

@@ -1,4 +1,4 @@
-<div x-data="board">
+<div x-data="board" @audit-good="load()">
   <div class="page-head">
     <div>
       <h1 x-text="t('tabs.board')"></h1>
@@ -39,6 +39,32 @@
       </template>
     </ul>
   </section>
+  <section x-data="audit" class="panel audit" x-show="rows.length" aria-labelledby="au-h">
+    <div class="group-head">
+      <h2 id="au-h" x-text="left() ? t('audit.title', {n: left()}) : t('audit.title_done')"></h2>
+    </div>
+    <p class="muted small" x-show="left()" x-text="t('audit.intro')"></p>
+    <p class="small" x-show="!left()" aria-live="polite" x-text="doneText()"></p>
+    <ul class="list jobs" x-show="left()">
+      <template x-for="r in rows.filter(r => !r.label)" :key="r.key">
+        <li class="item">
+          <div class="job-main">
+            <a class="job-title" :href="r.url" target="_blank" rel="noopener">
+              <span x-text="r.title || t('board.untitled')"></span><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-external-link"/></svg>
+              <span class="sr-only" x-text="t('board.new_tab')"></span>
+            </a>
+            <div class="job-meta" x-text="meta(r)"></div>
+            <div class="job-why"><span class="badge" x-text="t('audit.group.' + r.group)"></span> <span x-text="why(r)"></span></div>
+          </div>
+          <div class="job-acts">
+            <button class="btn secondary sm" @click="set(r, 'good')" x-text="t('audit.good')"></button>
+            <button class="btn ghost sm" @click="set(r, 'ok')" x-text="t('audit.ok')"></button>
+            <button class="btn ghost sm" @click="set(r, 'unsure')" x-text="t('audit.unsure')"></button>
+          </div>
+        </li>
+      </template>
+    </ul>
+  </section>
   <div class="msg info" x-show="busy" x-text="busy"></div>
 
   <nav :aria-label="t('board.sections')">
@@ -65,8 +91,9 @@
   </div>
 
   <div class="chips" x-show="section === 'less'" role="group" :aria-label="t('board.reason_label')">
-    <template x-for="r in ['', 'weak', 'type', 'excluded', 'old', 'duplicate', 'offtopic']" :key="r">
-      <button class="chip" :aria-pressed="reason === r" @click="reason = r; limit = 100" x-text="t('board.reason.' + (r || 'all'))"></button>
+    <template x-for="r in ['', 'weak', 'type', 'excluded', 'abroad', 'old', 'duplicate', 'offtopic']" :key="r">
+      <button class="chip" :aria-pressed="reason === r" @click="reason = r; limit = 100"
+              x-text="t('board.reason.' + (r || 'all')) + ' (' + reasonCount(r).toLocaleString() + ')'"></button>
     </template>
   </div>
 
@@ -86,12 +113,13 @@
   <ul class="list jobs" x-show="!loading && visible().length">
     <template x-for="j in visible()" :key="j.key">
       <li class="item">
-        <span class="fit" :class="band(j.score)" :title="t('board.band.' + band(j.score))" role="img"
-              :aria-label="t('board.band.' + band(j.score)) + ': ' + Math.round(j.score || 0)">
+        <button type="button" class="fit" :class="band(j.score)" :title="t('board.band.' + band(j.score)) + ' · ' + t('board.parts_hint')"
+                :aria-expanded="!!j.partsOpen" @click="j.partsOpen = !j.partsOpen"
+                :aria-label="t('board.band.' + band(j.score)) + ': ' + Math.round(j.score || 0) + '. ' + t('board.parts_hint')">
           <svg viewBox="0 0 28 28" aria-hidden="true"><circle class="track" cx="14" cy="14" r="12.5"/>
             <circle class="val" cx="14" cy="14" r="12.5" pathLength="100" :stroke-dasharray="Math.round(j.score || 0) + ' 100'"/></svg>
           <span aria-hidden="true" x-text="Math.round(j.score || 0)"></span>
-        </span>
+        </button>
         <div class="job-main">
           <a class="job-title" :href="j.link" target="_blank" rel="noopener">
             <span x-text="j.title || t('board.untitled')"></span><svg class="i sm" aria-hidden="true"><use href="/static/icons.svg#i-external-link"/></svg>
@@ -104,10 +132,23 @@
             <span class="badge" x-show="j.deadline" :class="soon(j.deadline) && 'warn'" x-text="closes(j.deadline)"></span>
             <span class="badge accent" x-show="j.applied_before" x-text="t('board.applied_before', {n: j.applied_before})"></span>
             <span class="badge" x-show="j.applicants" :title="t('board.applicants_d')" x-text="j.applicants?.text"></span>
+            <span class="badge warn" x-show="j.unconfirmed" :title="t('board.unconfirmed_d')" x-text="t('board.unconfirmed')"></span>
             <span class="badge accent" x-show="j.ai" :title="j.ai?.why" x-text="t('board.ai', {n: j.ai?.score})"></span>
             <span class="badge" x-show="j.status === 'paused'" x-text="t('board.paused')"></span>
+            <span class="badge" x-show="j.fit?.evidence === 'title'" :title="t(j.unreadable ? 'board.no_text_d' : 'board.title_only_d')"
+                  x-text="t(j.unreadable ? 'board.no_text' : 'board.title_only')"></span>
             <template x-for="w in warns(j)" :key="w"><span class="badge warn" x-text="w"></span></template>
             <span x-text="whyText(j)"></span>
+          </div>
+          <div class="score-parts" x-show="j.partsOpen && j.fit">
+            <template x-for="p in ['title', 'experience', 'skills', 'level'].filter(p => p !== 'experience' || j.fit?.experience != null)" :key="p">
+              <div class="part">
+                <span x-text="t('board.part.' + p)"></span>
+                <span class="bar" role="img" :aria-label="t('board.part.' + p) + ': ' + (j.fit?.[p] ?? t('board.part.unknown'))"><span :style="`width:${j.fit?.[p] ?? 0}%`"></span></span>
+                <span class="muted" x-text="j.fit?.[p] ?? t('board.part.unknown')"></span>
+              </div>
+            </template>
+            <template x-for="[w, q] in Object.entries(j.fit?.quotes || {})" :key="w"><p><b x-text="'⚠ ' + w"></b>: “<span x-text="q"></span>”</p></template>
           </div>
           <input class="job-note" x-show="j.note || j.noting" x-model="j.note" @change="saveNote(j)" :placeholder="t('board.note_ph')" :aria-label="t('board.note')">
         </div>
@@ -130,7 +171,7 @@
     </template>
   </ul>
   <div class="actions" x-show="left() > 0">
-    <button class="btn" @click="limit += 100" x-text="t('board.more', {n: left()})"></button>
+    <button class="btn" @click="more()" x-text="t('board.more', {n: left()})"></button>
   </div>
 
   <dialog class="modal" x-ref="add" :aria-label="t('board.add_job')" @click.self="$el.close()">

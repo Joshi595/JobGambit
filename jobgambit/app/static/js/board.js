@@ -6,33 +6,59 @@ const MOVES = { shortlisted: "board.starred_one" };  // ⭐: the posting leaves 
 
 document.addEventListener("alpine:init", () => {
   Alpine.data("board", () => ({
-    jobs: [], less: null, status: { running: false, log: [], summary: "", health: {} }, section: "full_time", country: "", sort: "fit",
+    jobs: [], less: null, lessTotal: 0, lessCounts: {}, lessCountries: [], lessTimer: null,
+    status: { running: false, log: [], summary: "", health: {} }, section: "full_time", country: "", sort: "fit",
     q: "", days: "", reason: "", limit: 100, url: "", text: "", busy: "", err: "", addErr: "", adding: false, loading: true, poll: null,
     async init() {
       this.country = Alpine.store("app").state?.preferences.targets?.[0]?.code || "";  // the first target country, not all
       this.section = this.sections()[0];  // the kind of job they picked first
+      // where they were: kept for this tab's session, also across a reload (per viewer; storage may be off)
+      try { Object.assign(this, JSON.parse(sessionStorage.getItem("board") || "null") || {}); } catch {}
       if (Alpine.store("app").boardState) Object.assign(this, Alpine.store("app").boardState);
       await this.load();
-      if (this.section === "less") await this.pick("less");
+      if (this.section === "less") await this.loadLess();
+      for (const k of ["q", "days", "sort", "country", "reason"])  // Less relevant is filtered on the server: a change loads it again
+        this.$watch(k, () => { if (this.section !== "less") return; clearTimeout(this.lessTimer); this.lessTimer = setTimeout(() => this.loadLess(), k === "q" ? 300 : 0); });
       await this.watch();
-      requestAnimationFrame(() => scrollTo(0, Alpine.store("app").scrolls["board/"] || 0));
+      let saved = 0;
+      try { saved = +sessionStorage.getItem("board-scroll") || 0; } catch {}
+      requestAnimationFrame(() => scrollTo(0, Alpine.store("app").scrolls["board/"] || saved));
+      this.onHide = () => this.remember();
+      addEventListener("pagehide", this.onHide);
     },
     destroy() {
       clearTimeout(this.poll);
-      Alpine.store("app").boardState = Object.fromEntries(["section", "country", "sort", "q", "days", "reason", "limit"].map(k => [k, this[k]]));
+      this.remember();
+      removeEventListener("pagehide", this.onHide);
+    },
+    remember() {
+      const state = Object.fromEntries(["section", "country", "sort", "q", "days", "reason", "limit"].map(k => [k, this[k]]));
+      Alpine.store("app").boardState = state;
+      try { sessionStorage.setItem("board", JSON.stringify(state)); sessionStorage.setItem("board-scroll", String(scrollY)); } catch {}
     },
     async load() {  // the open postings; Less relevant loads on first visit
       this.err = "";
-      try { this.jobs = await api("/api/board?show=open"); if (this.less) this.less = await api("/api/board?show=filtered"); }
+      try { this.jobs = await api("/api/board?show=open"); if (this.less) await this.loadLess(); }
       catch (e) { this.err = t("board.load_failed") + " " + e.message; }
       this.loading = false;
     },
     reload() { this.loading = true; this.load(); },
+    async loadLess(more = false) {  // one page of 100 from the server, filtered and sorted there; More adds the next
+      const p = new URLSearchParams({ show: "filtered", reason: this.reason, q: this.q, country: this.country, days: this.days || 0,
+                                      sort: this.sort, offset: more ? this.less.length : 0 });
+      this.err = "";
+      try {
+        const page = await api("/api/board?" + p);
+        this.less = more ? [...this.less, ...page.rows] : page.rows;
+        this.lessTotal = page.total;
+        if (page.counts) { this.lessCounts = page.counts; this.lessCountries = page.countries; }
+      } catch (e) { this.err = t("board.load_failed") + " " + e.message; }
+    },
     async pick(s) {
       this.section = s; this.limit = 100;
-      if (s !== "less" || this.less) return;
-      this.sort = "new"; this.loading = true; this.err = "";
-      try { this.less = await api("/api/board?show=filtered"); } catch (e) { this.err = t("board.load_failed") + " " + e.message; }
+      if (s !== "less") return;
+      if (!this.less) { this.sort = "new"; this.loading = true; }
+      await this.loadLess();  // one page: the filters may have changed in another section meanwhile
       this.loading = false;
     },
     sections() {
@@ -44,12 +70,14 @@ document.addEventListener("alpine:init", () => {
     inSection(j, s) { return this.byStatus(s) ? j.status === STATUS_SECTION[s] : this.sectionOf(j) === s && !MOVES[j.status]; },
     inCountry(j) { return !this.country || !j.country || j.country === this.country; },  // no known country: shown everywhere;
     // the person's own lists (In progress, Starred…): the country filter never hides them
-    count(s) { return s === "less" ? (this.less ? this.less.filter(j => this.inCountry(j)).length : this.country ? null : Alpine.store("app").n.less ?? 0)
+    count(s) { return s === "less" ? (this.less ? Object.values(this.lessCounts).reduce((a, b) => a + b, 0) : this.country ? null : Alpine.store("app").n.less ?? 0)
                                    : this.jobs.filter(j => this.inSection(j, s) && (this.byStatus(s) || this.inCountry(j))).length; },
+    reasonCount(r) { return r ? this.lessCounts[r] || 0 : Object.values(this.lessCounts).reduce((a, b) => a + b, 0); },
     rows() { return this.section === "less" ? this.less || [] : this.jobs.filter(j => this.inSection(j, this.section)); },
-    countries() { return [...new Set([this.country, ...this.rows().map(j => j.country)].filter(Boolean))]; },
+    countries() { return [...new Set([this.country, ...(this.section === "less" ? this.lessCountries : this.rows().map(j => j.country))].filter(Boolean))]; },
     countryName(c) { try { return new Intl.DisplayNames([document.documentElement.lang], { type: "region" }).of(c); } catch { return c; } },
     matching() {
+      if (this.section === "less") return this.less || [];  // filtered on the server
       const q = this.q.toLowerCase(), since = this.days && new Date(Date.now() - this.days * 864e5).toISOString().slice(0, 10);
       return this.rows().filter(j => (this.byStatus(this.section) || this.inCountry(j)) && (this.section !== "less" || !this.reason || j.reason === this.reason)
         && (!since || (j.posted || j.first_seen || "").slice(0, 10) >= since)
@@ -59,9 +87,11 @@ document.addEventListener("alpine:init", () => {
       const by = { fit: (a, b) => (b.score || 0) - (a.score || 0),
                    new: (a, b) => (b.posted || b.first_seen || "").localeCompare(a.posted || a.first_seen || ""),
                    deadline: (a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999") }[this.sort];
+      if (this.section === "less") return this.less || [];  // sorted on the server, in pages
       return this.matching().sort(by).slice(0, this.limit);
     },
-    left() { return this.matching().length - this.limit; },
+    left() { return this.section === "less" ? this.lessTotal - (this.less || []).length : this.matching().length - this.limit; },
+    more() { if (this.section === "less") this.loadLess(true); else this.limit += 100; },
     emptyText() {
       if (this.rows().length) return t("board.empty_filter");
       return t(this.section === "less" ? "board.empty_less" : "board.empty");
@@ -114,7 +144,10 @@ document.addEventListener("alpine:init", () => {
       j.status = status;
       if (status === "skipped") {  // gone from the board at once, with a few seconds to take it back
         this.jobs = this.jobs.filter(x => x !== j);
-        Alpine.store("toast").show(t("board.skipped"), "ok", async () => { await this.setStatus(j, "new"); if (j.status === "new") this.jobs.push(j); });
+        const why = r => api(`/api/jobs/${j.key}/status`, { method: "PUT", json: { status: "skipped", reason: r } })
+          .then(() => Alpine.store("toast").show(t("board.skip_thanks"))).catch(e => Alpine.store("toast").show(e.message, "bad"));
+        Alpine.store("toast").show(t("board.skipped"), "ok", async () => { await this.setStatus(j, "new"); if (j.status === "new") this.jobs.push(j); },
+          ["senior", "language", "field", "place", "company", "other"].map(r => ({ label: t("board.skip_why." + r), run: () => why(r) })));
       } else if (MOVES[status] && !this.byStatus(this.section) && this.section !== "less") {  // Less relevant: keep() says it
         Alpine.store("toast").show(t(MOVES[status]), "ok", () => this.setStatus(j, "new"));
       }
@@ -136,12 +169,37 @@ document.addEventListener("alpine:init", () => {
       await this.setStatus(j, status);
       if (j.status !== status) return false;
       this.less = this.less.filter(x => x !== j);
+      this.lessTotal--;
+      if (this.lessCounts[j.reason]) this.lessCounts[j.reason]--;
       this.jobs.push({ ...j, reason: "" });
       Alpine.store("toast").show(t(status === "new" ? "board.moved" : "board.queued_one"));
       return true;
     },
     async applyLess(j) { if (await this.keep(j)) this.open(j.key); },
     soon(d) { return d && (new Date(d) - new Date()) / 864e5 < 7; },
+  }));
+
+  // Board: 10 hidden postings a day to label (/api/audit). The labels measure what the filter hides (core/audit.py).
+  Alpine.data("audit", () => ({
+    rows: [], report: null,
+    async init() {
+      try { this.rows = await api("/api/audit"); if (this.rows.length && !this.left()) this.report = await api("/api/audit/report"); } catch {}
+    },
+    left() { return this.rows.filter(r => !r.label).length; },
+    meta(r) { return [r.company, r.location, r.source].filter(Boolean).join(" · "); },
+    why(r) { return (r.why || "").replace(/^\[\w+\]\s*/, ""); },
+    async set(r, label) {
+      try { await api(`/api/audit/${r.key}`, { method: "PUT", json: { label } }); }
+      catch (e) { return Alpine.store("toast").show(e.message, "bad"); }
+      r.label = label;
+      if (label === "good") { this.$dispatch("audit-good"); Alpine.store("app").counts(); }
+      if (!this.left()) this.report = await api("/api/audit/report").catch(() => null);
+    },
+    doneText() {
+      const r = this.report;
+      if (!r || r.not_measured.length === Object.keys(r.groups).length) return t("audit.thanks");
+      return t("audit.done", { n: Math.round(r.hidden), a: Math.round(r.hidden_low), b: Math.round(r.hidden_high) });
+    },
   }));
 
   Alpine.data("sites", () => ({  // Settings → Career sites (parts/sites.html)

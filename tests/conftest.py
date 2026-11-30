@@ -1,7 +1,44 @@
+import ipaddress
+import socket
+
 import pytest
 import keyring
 
 from jobgambit.core import render
+
+BLOCKED = set()  # hosts a test tried to look up (listed at the end of the run)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def no_internet():
+    """Tests never reach the internet: a lookup of anything but this computer fails (net.public and net.http turn that
+    into "unreachable"), and the browser-like client (its own resolver) refuses. A test that fakes the network patches over it."""
+    from curl_cffi import requests as browser
+    real, real_request = socket.getaddrinfo, browser.request
+
+    def lookup(host, *a, **k):
+        name = host.decode() if isinstance(host, bytes) else host
+        try:
+            local = not name or name == "localhost" or ipaddress.ip_address(name.split("%")[0]).is_loopback
+        except ValueError:
+            local = False
+        if not local:
+            BLOCKED.add(name)
+            raise socket.gaierror(socket.EAI_NONAME, f"tests never reach the internet: {name}")
+        return real(host, *a, **k)
+
+    def request(method, url, *a, **k):
+        BLOCKED.add(url)
+        raise OSError(f"tests never reach the internet: {url}")
+    socket.getaddrinfo, browser.request = lookup, request
+    yield
+    socket.getaddrinfo, browser.request = real, real_request
+
+
+def pytest_terminal_summary(terminalreporter):
+    if BLOCKED:
+        terminalreporter.write_sep("-", f"{len(BLOCKED)} lookups of the internet refused")
+        terminalreporter.write_line(", ".join(sorted(BLOCKED)[:50]))
 
 
 @pytest.fixture(autouse=True)
@@ -47,3 +84,5 @@ def no_real_tasks_or_notifications(monkeypatch):
     monkeypatch.setattr(scheduler, "_enable", lambda job, at: tasks.__setitem__(job, scheduler.line(job)))
     monkeypatch.setattr(scheduler, "_disable", lambda job: tasks.pop(job, None))
     monkeypatch.setattr(alerts, "desktop", lambda title, body: None)
+
+

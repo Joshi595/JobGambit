@@ -1,6 +1,6 @@
 # Adding your country
 
-Every country already works with the worldwide sources (LinkedIn, Indeed, Glassdoor, Google Jobs, remote-job sites,
+Every country already works with the worldwide sources (LinkedIn, Indeed, Glassdoor, remote-job sites,
 company career sites). A **country pack** makes it better: national job boards, the local CV conventions, local
 job-type words, and language rules.
 
@@ -12,10 +12,13 @@ job-type words, and language rules.
      `Praktikum`, `Masterarbeit`). Without them, a student in your country only gets the English ones.
    - `career_sites` with `types: [student, internship, thesis]`: a student-job board scanned only for people who look
      for one of those types.
+   - `employer_aliases`: other names an employer's jobs come under (a university's full name, a state portal, a parent
+     group), so the Coverage page finds its career site (`RWTH: [Rheinisch-Westfälische Technische Hochschule Aachen]`).
 3. Optional: add the country's own job sources in `sources.py`. Each source is a small function that returns postings.
    A source that filters job types itself (like Germany's Arbeitsagentur with its offer types) lists them in `TYPED`
    and reads `ctx["kind"]`; it then gets the person's plain words instead of "Werkstudent …" queries.
-4. Test without storing anything: `uv run jobgambit source-test <code> "nurse"`.
+4. Test without storing anything: `uv run jobgambit source-test <code> "nurse"` (it ends with an error when a source
+   found nothing, so CI notices a source that broke).
 5. Open a pull request. Say which sources you added and why they're allowed (see the rules below).
 
 ## Source rules

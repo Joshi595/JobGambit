@@ -119,6 +119,8 @@ class Preferences(Model):
     side_types: list[str] = Field(default_factory=list, description="Chosen job types marked \"Also\": searched half as often")
     places: list[str] = Field(default_factory=list)
     radius_km: int = 50
+    board_min_score: int = Field(35, ge=0, le=100, description="Postings scoring below this go under Less relevant")
+    max_age: int = Field(45, ge=7, le=365, description="Days since posting: older ones go under Less relevant and are never applied to")
     remote: str = Field("any", description="any, remote, hybrid or onsite")
     salary: str = ""
     start: str = ""

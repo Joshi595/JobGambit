@@ -1,15 +1,17 @@
 """Routes for the search: run it, watch it, rank with AI, career sites, the daily schedule."""
 import json
+import logging
 import re
 import threading
 from collections import Counter
+from datetime import date, timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 
 from jobgambit.app import settings_api
 from jobgambit.app.apply_api import guard
 from jobgambit.core import profile as pf
-from jobgambit.core import search, sites, sources
+from jobgambit.core import boards, queries, search, sites
 from jobgambit.core.data import db
 
 router = APIRouter(prefix="/api")
@@ -19,8 +21,16 @@ router = APIRouter(prefix="/api")
 def run_search():
     if search.STATUS["running"]:
         return {"started": False}
-    threading.Thread(target=search.run, daemon=True).start()
+    threading.Thread(target=run_logged, daemon=True).start()
     return {"started": True}
+
+
+def run_logged():
+    """search.run() in its thread: a failure goes to app.log, as a scheduled run's does (20 Nov: only the console had it)."""
+    try:
+        search.run()
+    except Exception:
+        logging.getLogger("jobgambit").exception("search run failed")
 
 
 @router.get("/search/status")
@@ -31,35 +41,82 @@ def search_status():
 @router.get("/search/coverage")
 def search_coverage():
     """How often each search word comes round per board, and whether the look-back covers that (Settings › Search)."""
-    return search.coverage(pf.Preferences.model_validate(pf.read("preferences")).model_dump(), search.load_state())
+    return queries.coverage(pf.Preferences.model_validate(pf.read("preferences")).model_dump(), search.load_state())
 
 
 @router.post("/search/rank")
 async def rank():
-    return {"ranked": await guard(search.rank)}
+    from jobgambit.core import second_look
+    return {"ranked": await guard(second_look.rank)}
 
 
 OPEN = ("new", "shortlisted", "applying", "paused")  # the Board's statuses; f"in {OPEN}" is the SQL list (2+ items)
 
 
+COLUMNS = "key, title, company, location, country, url, source, posted, first_seen, deadline, type, status, score, why, note, data"
+REASONS = ("weak", "type", "excluded", "abroad", "old", "duplicate")  # a filtered posting's tag; any other: off-topic
+REASON_SQL = "case " + " ".join(f"when coalesce(why, '') like '[{r}]%' then '{r}'" for r in REASONS) + " else 'offtopic' end"
+LESS_ORDER = {"fit": "coalesce(score, 0) desc", "new": "coalesce(nullif(posted, ''), first_seen) desc",
+              "deadline": "coalesce(nullif(deadline, ''), '9999') asc"}
+
+
 @router.get("/board")
-def board(show: str = "open"):
+def board(show: str = "open", reason: str = "", q: str = "", country: str = "", days: int = 0, sort: str = "new",
+          offset: int = 0, limit: int = 100):
     """Postings for the board. show: open (new, starred, in progress) | filtered | all.
-    Each row gets link (the company's own posting when known), and reason for filtered ones."""
-    where = {"open": f"status in {OPEN}", "filtered": "status='filtered'", "all": "1=1"}.get(show, "1=1")
+    Each row gets link (the company's own posting when known), and reason for filtered ones. filtered (Less relevant,
+    89,000 postings: 81 MB at once) comes in pages: {rows, total, counts per reason (first page only), countries}."""
+    if show == "filtered":
+        return less(reason, q, country, days, sort, offset, limit)
+    where = {"open": f"status in {OPEN}", "all": "1=1"}.get(show, "1=1")
     with db() as con:
-        rows = [dict(r) for r in con.execute(
-            f"select key, title, company, location, country, url, source, posted, first_seen, deadline, type, status, score, why, note, data"
-            f" from jobs where {where} order by coalesce(score, 0) desc, first_seen desc")]
-        applied = Counter(r[0].lower() for r in con.execute("select company from applications"))
+        rows = [dict(r) for r in con.execute(f"select {COLUMNS} from jobs where {where} order by coalesce(score, 0) desc, first_seen desc")]
     if show == "open":  # a job already applied to (also the same job found on another site) never shows again
         from jobgambit.core import apply
         index = apply.applied_index()
         rows = [r for r in rows if not apply.applied_to(r, index)]
+    return dress(rows)
+
+
+def less(reason="", q="", country="", days=0, sort="new", offset=0, limit=100) -> dict:
+    """One page of Less relevant, filtered and sorted in the database. Every order ends in the key: thousands of postings
+    tie on one score, and pages without a fixed order repeat some rows and skip others."""
+    base, args = ["status='filtered'"], []
+    if q.strip():
+        base.append("instr(lower(title || ' ' || coalesce(company, '') || ' ' || coalesce(location, '')), ?) > 0")
+        args.append(q.strip().lower())
+    if days:
+        base.append("substr(coalesce(nullif(posted, ''), first_seen), 1, 10) >= ?")
+        args.append((date.today() - timedelta(days=days)).isoformat())
+    every = " and ".join(base)
+    if country:  # no known country: shown under every country (as the Board does)
+        base.append("(coalesce(country, '') = '' or country = ?)")
+        args.append(country)
+    some = " and ".join(base)
+    where, wargs = (f"{some} and {REASON_SQL} = ?", [*args, reason]) if reason else (some, args)
+    limit = max(1, min(limit, 500))
+    with db() as con:
+        rows = [dict(r) for r in con.execute(f"select {COLUMNS} from jobs where {where} order by {LESS_ORDER.get(sort, LESS_ORDER['new'])}, "
+                                             "key limit ? offset ?", [*wargs, limit, max(0, offset)])]
+        total = con.execute(f"select count(*) from jobs where {where}", wargs).fetchone()[0]
+        counts = None if offset else {r[0]: r[1] for r in con.execute(f"select {REASON_SQL}, count(*) from jobs where {some} group by 1", args)}
+        countries = [] if offset else [r[0] for r in con.execute(
+            f"select distinct country from jobs where {every} and coalesce(country, '') != '' order by 1", args[:len(args) - bool(country)])]
+    return {"rows": dress(rows), "total": total, "counts": counts, "countries": countries}
+
+
+def dress(rows: list[dict]) -> list[dict]:
+    """What the Board shows next to each posting: its link, the score's parts, whether it may be closed, its reason."""
+    with db() as con:
+        applied = Counter(r[0].lower() for r in con.execute("select company from applications"))
+    week = (date.today() - timedelta(days=7)).isoformat()
     for r in rows:
         r["applied_before"] = applied[(r["company"] or "").lower()]
         data = json.loads(r.pop("data") or "{}")
+        # open, but no check said so for a week (a bot check, a page built by scripts): it may be closed
+        r["unconfirmed"] = r["status"] in ("new", "shortlisted") and (data.get("checked") or r["first_seen"] or "") < week
         r["site_url"], r["applicants"], r["ai"] = data.get("site_url", ""), data.get("applicants"), data.get("ai")
+        r["fit"], r["unreadable"] = data.get("fit"), bool(data.get("read"))  # the score's parts; the page gave no text
         r["link"] = r["site_url"] or r["url"]
         tag, r["why"] = reason(r["why"])
         r["reason"] = tag if r["status"] == "filtered" else ""
@@ -69,7 +126,7 @@ def board(show: str = "open"):
 def reason(why):
     """'[weak] text' -> ('weak', 'text'). Untagged or [junk] -> off-topic."""
     m = re.match(r"\[(\w+)\]\s*", why or "")
-    return (m[1] if m and m[1] in ("weak", "type", "excluded", "old", "duplicate") else "offtopic"), (why or "")[m.end() if m else 0:]
+    return (m[1] if m and m[1] in REASONS else "offtopic"), (why or "")[m.end() if m else 0:]
 
 
 @router.get("/sources")
@@ -77,9 +134,9 @@ def all_sources():
     """Every source that can run for the person's countries, and which ones are off."""
     from jobgambit.core import profile as pf2
     prefs = pf2.Preferences.model_validate(pf2.read("preferences"))
-    names = set(sources.REMOTE_BOARDS)
+    names = set(boards.REMOTE_BOARDS)
     for t in prefs.targets:
-        names |= set(sources.global_boards(t.code)) | set(search.pack_sources(t.code)[0])
+        names |= set(boards.global_boards(t.code)) | set(queries.pack_sources(t.code)[0])
     return {"sources": sorted(names), "off": prefs.sources_off}
 
 
@@ -122,8 +179,8 @@ async def switch_site(request: Request):
 @router.put("/schedule")
 async def schedule(request: Request):
     at = (await request.json()).get("time", "")
-    settings_api.schedule(at)
-    prefs = pf.read("preferences")
+    await guard(settings_api.schedule, at)  # schtasks: seconds, off the event loop
+    prefs = pf.read("preferences")  # read after it: a change saved meanwhile stays
     prefs["search_time"] = at
     pf.write("preferences", prefs)
     return {"ok": True}

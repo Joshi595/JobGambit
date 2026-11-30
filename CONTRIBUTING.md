@@ -14,6 +14,10 @@ uv sync
 uv run jobgambit        # opens the app in your browser (JOBGAMBIT_HOME=<folder> keeps test data apart)
 uv run pytest
 ```
+While working, run `tools/check.ps1` (Windows) or `tools/check.sh`: `ruff` for undefined names and unused imports,
+then every test that needs no browser. Run the whole `pytest` before a pull request. Tests never reach the internet:
+a lookup of any host but this computer fails, and the run lists the ones it refused.
+
 With `JOBGAMBIT_NO_BROWSER=1`, open `open.html` in the data folder: the page needs its launch code.
 
 Screenshots in `docs/images` show the example person (`jobgambit/examples`) in a scratch `JOBGAMBIT_HOME`,

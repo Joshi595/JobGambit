@@ -5,7 +5,7 @@ let EN = {};  // a text not translated yet shows in English
 window.t = (key, vars = {}) => {
   const find = o => key.split(".").reduce((o, k) => o?.[k], o);
   let s = find(T) ?? find(EN) ?? key;
-  for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, v);
+  for (const [k, v] of Object.entries(vars)) s = s.split(`{${k}}`).join(String(v));  // every one; a "$&" in v stays as written
   return s;
 };
 
@@ -17,8 +17,8 @@ window.api = async (path, opts = {}) => {
   if (r.status === 403 && (await r.clone().json().catch(() => ({}))).error === "forbidden") { location.reload(); return new Promise(() => {}); }
   const isJson = (r.headers.get("content-type") || "").includes("json");
   const data = isJson ? await r.json() : await r.blob();
-  if (!r.ok) throw new Error((isJson ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data.error))
-                                     : (await data.text()).slice(0, 300)) || t("error_status", { n: r.status }));
+  if (!r.ok) throw Object.assign(new Error((isJson ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data.error))
+                                     : (await data.text()).slice(0, 300)) || t("error_status", { n: r.status })), { status: r.status });
   return data;
 };
 
@@ -51,12 +51,12 @@ window.download = (blob, name) => {
   URL.revokeObjectURL(a.href);
 };
 
-const MAIN_TABS = ["board", "needs", "applications", "practice", "profile", "designs", "settings", "help"];
-const NAV = [{ id: "find", tabs: ["board", "needs", "applications", "practice"] }, { id: "you", tabs: ["profile", "writing", "designs"] },
+const MAIN_TABS = ["board", "coverage", "needs", "applications", "practice", "profile", "designs", "settings", "help"];
+const NAV = [{ id: "find", tabs: ["board", "coverage", "needs", "applications", "practice"] }, { id: "you", tabs: ["profile", "writing", "designs"] },
              { id: "end", tabs: ["settings", "help"] }];
 const LINKS = { writing: ["profile", "writing"] };  // sidebar entries that open a part of a tab
 const writingOpen = s => s.tab === "profile" && ["writing", "letter"].includes(s.sub);
-window.ICONS = { board: "layout-list", needs: "bell", applications: "briefcase", practice: "message-square", profile: "user",
+window.ICONS = { board: "layout-list", coverage: "globe", needs: "bell", applications: "briefcase", practice: "message-square", profile: "user",
                  writing: "pencil", designs: "palette", settings: "settings", help: "life-buoy", setup: "sparkles" };
 const parts = {};  // x-include cache: file -> Promise<html>
 window.feature = name => !!Alpine.store("app").state?.features?.[name];  // features this computer has switched on
@@ -97,24 +97,42 @@ document.addEventListener("alpine:init", () => {
       const view = document.getElementById("view");
       try {
         const r = await fetch(`/tabs/${tab}.html`, { cache: "no-cache", signal: request.signal });
+        if (!r.ok && r.status !== 404) throw new Error(t("error_status", { n: r.status }));
         const html = r.ok ? await r.text() : `<div class="card muted">${t("soon")}</div>`;
         if (request.signal.aborted) return;
         view.innerHTML = html;
         view.focus({ preventScroll: true });
         requestAnimationFrame(() => scrollTo(0, this.scrolls[tab + "/" + sub] || 0));
-      } catch (e) { if (e.name !== "AbortError") Alpine.store("toast").show(e.message, "bad"); }
+      } catch (e) {  // the app stopped, or the network: say so here, never leave the old page standing as if it were this one
+        if (e.name === "AbortError") return;
+        view.innerHTML = `<div class="msg bad" role="alert"><span></span> <button class="btn sm" type="button"></button></div>`;
+        view.querySelector("span").textContent = t("tab_failed") + " " + e.message;
+        const again = view.querySelector("button");
+        again.textContent = t("retry");
+        again.addEventListener("click", () => this.show(tab, sub, "none"));
+      }
     },
   });
   Alpine.store("toast", {
-    msg: "", kind: "", timer: 0, undo: null,
-    show(msg, kind = "ok", undo = null) {  // undo: a function, offered as an Undo button while the toast shows
-      Object.assign(this, { msg, kind, undo });
-      clearTimeout(this.timer); this.timer = setTimeout(() => (this.msg = ""), undo ? 6000 : 4000);
+    msg: "", kind: "", timer: 0, undo: null, actions: [],
+    // undo: a function, offered as an Undo button while the toast shows; actions: [{label, run}], one-click extras (20 s:
+    // time to read and pick one). It stays while the pointer or the keyboard is on it.
+    show(msg, kind = "ok", undo = null, actions = []) {
+      Object.assign(this, { msg, kind, undo, actions });
+      this.release();
+    },
+    hold() { clearTimeout(this.timer); },
+    release() {
+      clearTimeout(this.timer);
+      if (this.msg) this.timer = setTimeout(() => (this.msg = ""), this.actions.length ? 20000 : this.undo ? 6000 : 4000);
     },
   });
   // x-include="sites.html": loads /tabs/parts/sites.html into the element (cached); Alpine initialises it on insert
   Alpine.directive("include", (el, { expression }) => {
-    (parts[expression] ||= fetch(`/tabs/parts/${expression}`, { cache: "no-cache" }).then(r => r.text())).then(html => { el.innerHTML = html; });
+    (parts[expression] ||= fetch(`/tabs/parts/${expression}`, { cache: "no-cache" })
+      .then(r => { if (!r.ok) throw new Error(t("error_status", { n: r.status })); return r.text(); }))
+      .then(html => { el.innerHTML = html; })
+      .catch(e => { delete parts[expression]; el.textContent = t("tab_failed") + " " + e.message; });  // not cached: the next visit tries again
   });
   // A "- rule" line added to CV or letter instructions: above a "## Banned phrases" list, never into it (that list is enforced).
   window.addRuleLine = (text, line) => {
@@ -210,22 +228,35 @@ document.addEventListener("alpine:init", () => {
       try { await api(`/api/ai/sign-in/${name}`, { method: "POST" }); this.results[name] = t("health.sign_in_opened"); }
       catch (e) { this.results[name] = "✗ " + e.message; }
     },
-    openFolder() { api("/api/open-folder", { method: "POST" }); },
-    async backup() { download(await api("/api/backup"), "jobgambit-backup.zip"); },
+    openFolder() { api("/api/open-folder", { method: "POST" }).catch(e => Alpine.store("toast").show(e.message, "bad")); },
+    async backup() {
+      try { download(await api("/api/backup"), "jobgambit-backup.zip"); } catch (e) { Alpine.store("toast").show(e.message, "bad"); }
+    },
     async update() {
       this.note = t("working");
       try { this.note = (await api("/api/update", { method: "POST" })).message; } catch (e) { this.note = e.message; }
     },
     async exportJson() {
-      const data = await api("/api/export/json-resume");
-      download(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), "resume.json");
+      try {
+        const data = await api("/api/export/json-resume");
+        download(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), "resume.json");
+      } catch (e) { Alpine.store("toast").show(e.message, "bad"); }
     },
     async report() {
-      const r = await api("/api/problem-report");
-      await navigator.clipboard.writeText(r.text);
-      this.note = t("health.report_copied");
+      try {
+        const r = await api("/api/problem-report");
+        await navigator.clipboard.writeText(r.text);
+        this.note = t("health.report_copied");
+      } catch (e) { Alpine.store("toast").show(e.message, "bad"); }
     },
-    async quit() { await api("/api/quit", { method: "POST" }); document.body.innerHTML = `<main><div class="card">${t("quit_done")}</div></main>`; },
+    async quit(force = false) {
+      try { await api("/api/quit", { json: { force } }); }
+      catch (e) {  // a search or a run is going: only with a yes
+        if (e.status === 409 && !force && confirm(e.message)) return this.quit(true);
+        return Alpine.store("toast").show(e.message, "bad");
+      }
+      document.body.innerHTML = `<main><div class="card">${t("quit_done")}</div></main>`;
+    },
   }));
 });
 

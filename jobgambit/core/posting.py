@@ -17,11 +17,11 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 
 
 def fetch(url: str, timeout: int = 20) -> str:
-    from jobgambit.core import sources
-    if not sources.public(url):
+    from jobgambit.core import net
+    if not net.public(url):
         raise ValueError("not a public web link")
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en,de;q=0.8"})
-    with sources.OPENER.open(req, timeout=timeout) as r:
+    with net.OPENER.open(req, timeout=timeout) as r:
         return r.read().decode(r.headers.get_content_charset() or "utf-8", "replace")
 
 
@@ -50,6 +50,7 @@ def from_jsonld(jp: dict) -> dict:
     locs = jp.get("jobLocation") or []
     locs = locs if isinstance(locs, list) else [locs]
     addr = [(l.get("address") or {}) for l in locs if isinstance(l, dict)]
+    addr = [a for a in (a[0] if isinstance(a, list) and a else a for a in addr) if isinstance(a, dict)]  # [[{...}]]: 20 Nov
     place = ", ".join(filter(None, [addr[0].get("addressLocality"), addr[0].get("addressCountry") if isinstance(addr[0].get("addressCountry"), str)
                                     else (addr[0].get("addressCountry") or {}).get("name")])) if addr else ""
     country = addr[0].get("addressCountry") if addr else ""

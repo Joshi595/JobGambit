@@ -78,6 +78,7 @@ def layout(pdf):
     from pypdf import PdfReader
     fails, warns = [], []
     pages = PdfReader(pdf).pages
+    title = None  # (fail, body size): a bold title ending a page, stranded unless the next page opens a new section
     for i, page in enumerate(pages):
         h, chunks = float(page.mediabox.height), []
 
@@ -95,6 +96,9 @@ def layout(pdf):
             key = next((k for k in lines if abs(k - c[0]) < 3), c[0])
             lines.setdefault(key, []).append(c)
         rows = [sorted(lines[k], key=lambda c: c[1]) for k in sorted(lines, reverse=True)]
+        if title and max(c[2] for c in rows[0]) <= title[1] * 1.1:  # an entry with no lines of its own is complete (25 Nov)
+            fails.append(title[0])
+        title = None
         body = sorted(c[2] for c in chunks)[len(chunks) // 2]
         left = min(c[1] for c in chunks)
         last = rows[-1]
@@ -104,7 +108,7 @@ def layout(pdf):
             if max(c[2] for c in last) > body * 1.1:
                 fails.append(f"page {i+1} ends with a section heading: {first[4]!r}")
             elif first[3] and first[1] <= left + 1 and not first[4].endswith(":"):
-                fails.append(f"page {i+1} ends with a title separated from its lines: {first[4]!r}")
+                title = (f"page {i+1} ends with a title separated from its lines: {first[4]!r}", body)
             if end_gap > 0.25:
                 fails.append(f"page {i+1} ends {end_gap:.0%} early")
         elif len(pages) > 1 and end_gap > 0.65:
@@ -113,7 +117,7 @@ def layout(pdf):
             words = [w for w in " ".join(c[4] for c in r).split() if any(ch.isalnum() for ch in w)]
             if r[0][1] > left + 5 and len(words) == 1 and (nxt is None or nxt[0][1] <= left + 5):
                 warns.append(f"page {i+1}: single word alone on a line: {words[0]!r}")
-    return fails, warns
+    return fails + ([title[0]] if title else []), warns
 
 
 def visible(node) -> list[str]:

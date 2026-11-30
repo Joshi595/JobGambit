@@ -60,6 +60,7 @@ document.addEventListener("alpine:init", () => {
       this.busy = t("apply.drafting");
       while (this.stage === "drafting") {
         await new Promise(r => setTimeout(r, 5000));
+        if (!this.$root.isConnected) return;  // the tab was left: stop asking (it asked every 5 s until the draft was done)
         try { this.load(await api(`/api/apply/${this.key}`)); } catch (e) { this.err = e.message; break; }
       }
       this.busy = "";

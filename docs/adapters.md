@@ -8,8 +8,8 @@ The runs:
 
 | | Claude Code | Codex CLI | Antigravity CLI |
 |---|---|---|---|
-| Answer runs | `claude -p --json-schema … --tools ""` (tested) | `codex exec --output-schema … --sandbox read-only -` (untested) | `agy -p --output-format json --json-schema …` (untested) |
-| Cost levels | economy = haiku, standard = sonnet (the CV and letter too), premium = opus | default model | default model |
+| Answer runs | `claude -p --json-schema … --tools ""` (tested) | `codex exec --output-schema … --sandbox read-only -` (tested) | `agy -p --output-format json --json-schema …` (untested) |
+| Cost levels | economy = haiku, standard = sonnet (the CV and letter too), premium = opus | economy = gpt-6-luna, standard = gpt-6.1-terra, premium = gpt-6.1-sol | default model |
 
 To add an adapter: a subclass of `Agent` with `exe`, `command(schema)` and `extract(stdout)`; add it to `AGENTS`; test
 it with Help → *Test*. Rules: use the vendor's own program as the person installed and signed into it; never bundle it;
