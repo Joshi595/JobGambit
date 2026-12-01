@@ -18,7 +18,7 @@ import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from jobgambit.core import net, secrets
+from jobgambit.core import secrets
 from jobgambit.core import profile as pf
 from jobgambit.core.data import atomic_write, db, home
 

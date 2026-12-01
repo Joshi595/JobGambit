@@ -2,7 +2,6 @@
 after an update changed the formula (migrate). One at a time (search.RESCORE); the app doesn't stop itself meanwhile."""
 import contextlib
 import json
-from datetime import date, timedelta
 
 from jobgambit.core import score, search, skillmap, sources, store
 from jobgambit.core import profile as pf

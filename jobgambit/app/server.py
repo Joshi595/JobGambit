@@ -2,7 +2,6 @@
 import json
 import logging
 import os
-import re
 import secrets
 import shutil
 import socket
@@ -324,7 +323,8 @@ def source_test(country: str = "", query: str = "nurse"):
         raise SystemExit('usage: jobgambit source-test <country code> "<search words>"')
     cc = country.upper()
     name = Locale("en").territories.get(cc, cc)
-    ctx = {"country": cc, "country_name": name.lower(), "location": name, "days": 14, "remote": "any", "place": "", "radius": 50}
+    ctx = {"country": cc, "country_name": name.lower(), "location": name, "days": 14, "remote": "any", "place": "", "radius": 50,
+           "job_types": ["phd"]}  # the feeds only PhD seekers get run too
     pack_boards, _, _ = queries.pack_sources(cc)
     empty = []
     for bname, fn in {**boards.global_boards(cc), **pack_boards}.items():

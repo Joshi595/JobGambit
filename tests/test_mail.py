@@ -3,9 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from jobgambit.core import net
 from jobgambit.core import mail
-from jobgambit.core import profile as pf
 from jobgambit.core.data import db
 
 TRIAGE = mail.triage  # the real one (the home fixture swaps it out: no test calls an AI unless it fakes the AI itself)

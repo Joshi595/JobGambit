@@ -1,5 +1,12 @@
 # Changelog
 
+
+## 0.49.1 (2026-11-30)
+
+- Two libraries updated for their security fixes: soupsieve (4.1.3) and opentelemetry-api (1.45.2).
+- `jobgambit source-test` also runs the feeds only PhD seekers get, instead of reporting them as empty.
+- The code passes its lint checks again.
+
 ## 0.49.0 (2026-11-29)
 
 - **Help › Give feedback** opens the project's Discussions, where you can say what broke or what is missing, and

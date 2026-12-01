@@ -8,7 +8,7 @@ from babel import Locale
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from jobgambit.core import ai, alerts, apply, cvimport, mail, prompts, render, score, secrets, skillmap
+from jobgambit.core import ai, alerts, apply, cvimport, mail, prompts, render, score, skillmap
 from jobgambit.core import profile as pf
 
 router = APIRouter(prefix="/api")

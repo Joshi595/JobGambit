@@ -17,7 +17,6 @@ import tempfile
 import threading
 import time
 from datetime import date, timedelta
-from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 LIMIT = re.compile(r"usage limit|session limit|weekly limit|hit your \S+ limit|\d+-hour limit|rate.?limit|limit reached|quota|"
@@ -175,7 +174,7 @@ class Agent:
                 if not pause_file and not BATCH:  # a batch's every call ends at its Stop (below)
                     out, stderr = p.communicate(timeout=timeout)
                 else:
-                    deadline, over_since = time.monotonic() + timeout, None
+                    deadline = time.monotonic() + timeout
                     while True:
                         try:
                             out, stderr = p.communicate(timeout=min(1, max(0.01, deadline - time.monotonic())))

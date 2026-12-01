@@ -756,3 +756,17 @@ def test_a_lock_is_held_once_and_freed_when_its_holder_ends(tmp_path):
         assert ok is True and time.monotonic() - start < 5
         with data.locked("job") as again:
             assert again is False  # not twice, even in one process
+
+
+def test_source_test_runs_the_feeds_only_some_job_types_use(monkeypatch):
+    """The canary ran the PhD-only feed with no job types, so it found nothing and went red (30 Nov)."""
+    from jobgambit.app import server
+    seen = {}
+
+    def phd_feed(query, ctx):
+        seen.update(ctx)
+        return [{"title": "Doktorand"}] if "phd" in ctx.get("job_types", []) else []
+    monkeypatch.setattr(server.boards, "global_boards", lambda cc: {})
+    monkeypatch.setattr(server.queries, "pack_sources", lambda cc: ({"phd feed": phd_feed}, None, None))
+    server.source_test("DE", "x")  # raises SystemExit when a source found nothing
+    assert "phd" in seen["job_types"]
