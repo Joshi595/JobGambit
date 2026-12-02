@@ -778,6 +778,22 @@ def test_a_check_every_five_hours_is_not_caught_as_silent_after_four(home, monke
     assert ran == ["check"]
 
 
+def test_the_needs_page_calls_the_check_stale_by_the_watchdogs_rule(home, monkeypatch):
+    """A check every 5 hours (1 Dec): Needs you said "hasn't worked since 17:05" from 20:05 on, 2 of every 5 hours."""
+    from datetime import timedelta
+    from fastapi.testclient import TestClient
+    from jobgambit.app import server
+    from jobgambit.core import scheduler
+    monkeypatch.setattr(mail, "configured", lambda: True)
+    monkeypatch.setattr(scheduler, "mail_hours", lambda: 5)
+    c = TestClient(server.app, base_url="http://127.0.0.1", headers={"x-token": server.TOKEN})
+    ago = lambda h: mail._save({"seen": [], "last": "", "ok_at": (datetime.now() - timedelta(hours=h)).isoformat(timespec="minutes")})
+    ago(4)
+    assert c.get("/api/mail/items").json()["stale"] is False
+    ago(7)
+    assert c.get("/api/mail/items").json()["stale"] is True
+
+
 def test_the_mail_tasks_repeat_is_read_from_its_xml():
     from jobgambit.core import scheduler
     assert scheduler.interval_hours("<Repetition><Interval>PT5H</Interval></Repetition>") == 5

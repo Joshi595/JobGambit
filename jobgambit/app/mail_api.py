@@ -92,7 +92,7 @@ def mail_items():
               if at and (now - timedelta(hours=2)).isoformat() <= at <= (now + timedelta(days=14)).isoformat()]
     st = mail._state()
     return {"items": items, "filed": filed, "coming_up": sorted(coming, key=lambda a: a["at"]), "ok_at": st.get("ok_at", ""),
-            "configured": mail.configured(), "alerts_failing": alerts.failing() if alerts.urls() else ""}
+            "configured": mail.configured(), "stale": mail.configured() and mail.stale(), "alerts_failing": alerts.failing() if alerts.urls() else ""}
 
 
 @router.post("/mail/recheck")

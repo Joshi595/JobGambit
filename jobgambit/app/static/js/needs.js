@@ -5,14 +5,14 @@ window.when = x => new Date(x).toLocaleString(undefined, { weekday: "short", day
 
 document.addEventListener("alpine:init", () => {
   Alpine.data("needs", () => ({
-    items: [], filed: [], coming: [], apps: [], okAt: "", mailOn: false, failing: "", loading: true, err: "", busy: false,
+    items: [], filed: [], coming: [], apps: [], okAt: "", mailOn: false, stale: false, failing: "", loading: true, err: "", busy: false,
     open: 0, relink: 0, picks: {}, at: {}, SIGNAL_TONE,
     async init() { await this.load(); },
     async load() {
       this.err = "";
       try {
         const r = await api("/api/mail/items");
-        Object.assign(this, { items: r.items, filed: r.filed, coming: r.coming_up, okAt: r.ok_at, mailOn: r.configured, failing: r.alerts_failing });
+        Object.assign(this, { items: r.items, filed: r.filed, coming: r.coming_up, okAt: r.ok_at, mailOn: r.configured, stale: r.stale, failing: r.alerts_failing });
         for (const m of this.items) this.picks[m.id] ??= String(m.app_id || (m.candidates[0]?.why.startsWith("the AI's pick") ? m.candidates[0].id : ""));
       } catch (e) { this.err = e.message; }
       this.loading = false;
@@ -26,7 +26,7 @@ document.addEventListener("alpine:init", () => {
       const ids = new Set(m.candidates.map(c => c.id));
       return this.apps.filter(a => !ids.has(a.id)).sort((a, b) => a.company.localeCompare(b.company));
     },
-    mailStale() { return this.mailOn && (!this.okAt || Date.now() - new Date(this.okAt) > 3 * 36e5); },
+    mailStale() { return this.stale; },  // the server's rule: the check's own interval and an hour more
     toggle(m) { this.open = this.open === m.id ? 0 : m.id; if (this.open) this.loadApps(); },
     openRelink(m) { this.relink = this.relink === m.id ? 0 : m.id; this.picks[m.id] = ""; this.loadApps(); },
     async settle(m, json) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.49.3 (2026-12-01)
+
+- **Needs you no longer says the email check is broken when it isn't.** With the check set to run every 5 hours, the
+  red "hasn't worked since …" line came up 3 hours after each check, for 2 of every 5 hours. It now waits as long as the
+  app's own watchdog does: the check's interval and an hour more.
+
 
 ## 0.49.1 (2026-11-30)
 

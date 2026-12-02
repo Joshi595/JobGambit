@@ -797,16 +797,21 @@ def digest():
         _save(st)
 
 
+def stale() -> bool:
+    """The check last worked longer ago than its own interval and an hour more (3 hours at least): one every 5 hours is
+    no silent one after 4. The watchdog and Needs you go by it."""
+    from jobgambit.core import scheduler
+    ok = _state().get("ok_at", "")
+    return not ok or datetime.fromisoformat(ok) < datetime.now() - timedelta(hours=max(3, scheduler.mail_hours() + 1))
+
+
 def watchdog(loud: bool = False):
     """Email is connected but the check last worked more than 3 hours ago: the task is put back and the check runs now.
     loud (the daily search: the computer is on, so the hourly task should have run) also tells the person; at app start
     it only catches up (the computer was probably off)."""
     from jobgambit.core import alerts, scheduler
     ok = _state().get("ok_at", "")
-    if not configured():
-        return
-    # the check's own interval and an hour more: one every 5 hours is no silent one after 4
-    if ok and datetime.fromisoformat(ok) > datetime.now() - timedelta(hours=max(3, scheduler.mail_hours() + 1)):
+    if not configured() or not stale():
         return
     if loud:
         alerts.push("action", "JobGambit's email check isn't running",
